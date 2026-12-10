@@ -16,10 +16,12 @@ import type {
   FacecamLayoutConfig,
 } from "../../lib/types";
 import { FacecamCropModal } from "./FacecamCropModal";
+import { QuickAnimatedExportPanel } from "../QuickAnimatedExportPanel";
 
 interface EditorExportTabProps {
   options: EditorExportOptions;
   segments: EditorSegment[];
+  activeSegment?: EditorSegment | null;
   totalDurationSec: number;
   exporting: boolean;
   streamerBaseUrl?: string;
@@ -61,6 +63,7 @@ const PRESET_CARDS: ReadonlyArray<{
 export function EditorExportTab({
   options,
   segments,
+  activeSegment = null,
   totalDurationSec,
   exporting,
   streamerBaseUrl = "",
@@ -351,6 +354,22 @@ export function EditorExportTab({
                 )}
               </div>
             )}
+          </div>
+
+          <div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--surface-card)] p-2.5 shadow-[var(--border-card-specular)]">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="text-[12px] font-semibold text-[var(--text-primary)]">
+                Quick Loop (GIF / WebP)
+              </p>
+              <span className="text-[10px] font-medium text-[var(--text-muted)]">
+                Active Segment
+              </span>
+            </div>
+            <QuickAnimatedExportPanel
+              clipId={(activeSegment ?? segments[0])?.clipId ?? null}
+              startSec={(activeSegment ?? segments[0])?.startSec ?? null}
+              endSec={(activeSegment ?? segments[0])?.endSec ?? null}
+            />
           </div>
 
           <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--surface-card)] p-2.5 shadow-[var(--border-card-specular)]">

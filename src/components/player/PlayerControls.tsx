@@ -32,6 +32,7 @@ import type {
 } from "../../lib/types";
 import { AudioMixerPopover } from "../AudioMixerPopover";
 import { GlassSelect } from "../GlassSelect";
+import { QuickAnimatedExportPanel } from "../QuickAnimatedExportPanel";
 import { TrimBar } from "../TrimBar";
 
 const SPEED_OPTIONS = [
@@ -148,10 +149,12 @@ export function PlayerControls({
 }: PlayerControlsProps) {
   const [verticalMenuOpen, setVerticalMenuOpen] = useState(false);
   const [customMenuOpen, setCustomMenuOpen] = useState(false);
+  const [gifMenuOpen, setGifMenuOpen] = useState(false);
   const [volumeSliderOpen, setVolumeSliderOpen] = useState(false);
   const [isDraggingVolume, setIsDraggingVolume] = useState(false);
   const verticalMenuRef = useRef<HTMLDivElement>(null);
   const customMenuRef = useRef<HTMLDivElement>(null);
+  const gifMenuRef = useRef<HTMLDivElement>(null);
   const volumeControlRef = useRef<HTMLDivElement>(null);
   const wheelHideTimerRef = useRef<number | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
@@ -239,7 +242,7 @@ export function PlayerControls({
   }, [isDraggingVolume]);
 
   useEffect(() => {
-    if (!verticalMenuOpen && !customMenuOpen) return;
+    if (!verticalMenuOpen && !customMenuOpen && !gifMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
       if (
         verticalMenuOpen &&
@@ -255,12 +258,20 @@ export function PlayerControls({
       ) {
         setCustomMenuOpen(false);
       }
+      if (
+        gifMenuOpen &&
+        gifMenuRef.current &&
+        !gifMenuRef.current.contains(e.target as Node)
+      ) {
+        setGifMenuOpen(false);
+      }
     };
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
         setVerticalMenuOpen(false);
         setCustomMenuOpen(false);
+        setGifMenuOpen(false);
       }
     };
     window.addEventListener("mousedown", handleOutside);
@@ -666,6 +677,42 @@ export function PlayerControls({
                       1080x1920 full vertical crop
                     </span>
                   </button>
+                </div>
+              )}
+            </div>
+
+            <div ref={gifMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setGifMenuOpen((prev) => !prev)}
+                disabled={exportingPreset !== null || !inTauri}
+                aria-expanded={gifMenuOpen}
+                aria-haspopup="dialog"
+                title={!inTauri ? "Export requires Glint desktop app" : "Export trimmed range as GIF or WebP"}
+                className="btn-secondary h-[38px] gap-1.5 px-3.5 text-[13px]"
+              >
+                <span>GIF / WebP</span>
+                <ChevronDown
+                  className="h-3.5 w-3.5 text-[var(--text-secondary)]"
+                  aria-hidden="true"
+                />
+              </button>
+
+              {gifMenuOpen && (
+                <div
+                  role="dialog"
+                  aria-label="Quick GIF or WebP export"
+                  className="glass-dock popover-enter origin-bottom-right absolute right-0 bottom-11 z-40 w-[280px] rounded-[12px] p-3"
+                >
+                  <p className="mb-2 text-[12px] font-semibold text-[var(--text-primary)]">
+                    Quick Loop (GIF / WebP)
+                  </p>
+                  <QuickAnimatedExportPanel
+                    clipId={clip.id}
+                    startSec={startSec}
+                    endSec={endSec}
+                    compact
+                  />
                 </div>
               )}
             </div>

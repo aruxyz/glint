@@ -1,5 +1,3 @@
-pub mod kill_scanner;
-
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

@@ -9,12 +9,10 @@ import {
   DEFAULT_COLOR_GRADE,
   DEFAULT_FACECAM_LAYOUT,
   EDITOR_MIN_TRIM_SEC,
-  makeEditorOverlayId,
   makeEditorSegmentId,
   normalizeColorGrade,
   normalizeEditorAudioLayer,
   normalizeEditorFraming,
-  normalizeEditorOverlay,
   normalizeEditorSegment,
   normalizeFacecamLayout,
   sanitizeTransitions,
@@ -26,7 +24,6 @@ import type {
   EditorAudioLayer,
   EditorAudioLayerData,
   EditorExportOptions,
-  EditorOverlayItem,
   EditorProjectDetail,
   EditorProjectSegmentData,
   EditorProjectSummary,
@@ -58,18 +55,15 @@ interface StoredEditorWorkspace {
   savedBaselineJson: string | null;
   segments: EditorSegment[];
   audioLayers?: EditorAudioLayer[];
-  overlays?: EditorOverlayItem[];
   exportOptions: EditorExportOptions;
 }
 
 interface EditorHistorySnapshot {
   segments: EditorSegment[];
   audioLayers: EditorAudioLayer[];
-  overlays: EditorOverlayItem[];
   selectedSegmentIds: string[];
   primarySelectedSegmentId: string | null;
   selectedAudioLayerId: string | null;
-  selectedOverlayId: string | null;
 }
 
 interface EditorHistoryState {
@@ -88,27 +82,19 @@ function cloneAudioLayers(layers: EditorAudioLayer[]): EditorAudioLayer[] {
   return layers.map((l) => ({ ...l }));
 }
 
-function cloneOverlays(overlays: EditorOverlayItem[]): EditorOverlayItem[] {
-  return overlays.map((o) => ({ ...o, payload: { ...o.payload } }) as EditorOverlayItem);
-}
-
 function makeSnapshot(
   segments: EditorSegment[],
   audioLayers: EditorAudioLayer[],
   selectedSegmentIds: string[],
   primarySelectedSegmentId: string | null,
-  selectedAudioLayerId: string | null,
-  overlays: EditorOverlayItem[] = [],
-  selectedOverlayId: string | null = null
+  selectedAudioLayerId: string | null
 ): EditorHistorySnapshot {
   return {
     segments: cloneSegments(segments),
     audioLayers: cloneAudioLayers(audioLayers),
-    overlays: cloneOverlays(overlays),
     selectedSegmentIds: [...selectedSegmentIds],
     primarySelectedSegmentId,
     selectedAudioLayerId,
-    selectedOverlayId,
   };
 }
 
@@ -192,8 +178,7 @@ function normalizeExportOptions(raw: unknown): EditorExportOptions {
 export function serializeProjectState(
   segments: EditorSegment[],
   exportOptions: EditorExportOptions,
-  audioLayers: EditorAudioLayer[] = [],
-  overlays: EditorOverlayItem[] = []
+  audioLayers: EditorAudioLayer[] = []
 ): string {
   return JSON.stringify({
     segments: segments.map((seg) => ({
@@ -224,18 +209,6 @@ export function serializeProjectState(
       trimEndSec: Number(layer.trimEndSec.toFixed(4)),
       volume: Number(layer.volume.toFixed(2)),
       muted: Boolean(layer.muted),
-    })),
-    overlays: overlays.map((o) => ({
-      id: o.id,
-      kind: o.kind,
-      startSec: Number(o.startSec.toFixed(4)),
-      durationSec: Number(o.durationSec.toFixed(4)),
-      zIndex: o.zIndex,
-      x: Number(o.x.toFixed(4)),
-      y: Number(o.y.toFixed(4)),
-      scale: Number(o.scale.toFixed(3)),
-      opacity: Number(o.opacity.toFixed(3)),
-      payload: o.payload,
     })),
     exportOptions: {
       preset: exportOptions.preset,
@@ -312,16 +285,6 @@ function normalizeSegmentList(raw: unknown): EditorSegment[] {
   return sanitizeTransitions(valid);
 }
 
-function normalizeOverlayList(raw: unknown): EditorOverlayItem[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter(
-      (o): o is EditorOverlayItem =>
-        Boolean(o && typeof o.id === "string" && typeof o.kind === "string" && o.payload)
-    )
-    .map(normalizeEditorOverlay);
-}
-
 function loadSavedWorkspace(): StoredEditorWorkspace {
   const empty: StoredEditorWorkspace = {
     version: 2,
@@ -331,7 +294,6 @@ function loadSavedWorkspace(): StoredEditorWorkspace {
     savedBaselineJson: null,
     segments: [],
     audioLayers: [],
-    overlays: [],
     exportOptions: { ...DEFAULT_EDITOR_EXPORT_OPTIONS },
   };
   try {
@@ -340,7 +302,6 @@ function loadSavedWorkspace(): StoredEditorWorkspace {
       const parsed = JSON.parse(rawV2) as Partial<StoredEditorWorkspace>;
       const segments = normalizeSegmentList(parsed.segments);
       const audioLayers = normalizeAudioLayerList(parsed.audioLayers);
-      const overlays = normalizeOverlayList(parsed.overlays);
       return {
         version: 2,
         activeProjectId: typeof parsed.activeProjectId === "string" ? parsed.activeProjectId : null,
@@ -354,7 +315,6 @@ function loadSavedWorkspace(): StoredEditorWorkspace {
           typeof parsed.savedBaselineJson === "string" ? parsed.savedBaselineJson : null,
         segments,
         audioLayers,
-        overlays,
         exportOptions: normalizeExportOptions(parsed.exportOptions),
       };
     }
@@ -379,12 +339,6 @@ export function useEditorWorkspace() {
   );
   const [audioLayers, setAudioLayers] = useState<EditorAudioLayer[]>(
     () => initialWorkspace.audioLayers ?? []
-  );
-  const [overlays, setOverlays] = useState<EditorOverlayItem[]>(
-    () => initialWorkspace.overlays ?? []
-  );
-  const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(
-    () => initialWorkspace.overlays?.[0]?.id ?? null
   );
   const [exportOptions, setExportOptionsState] = useState<EditorExportOptions>(
     () => initialWorkspace.exportOptions
@@ -424,28 +378,23 @@ export function useEditorWorkspace() {
   primaryIdRef.current = primarySelectedSegmentId;
   const selectedAudioLayerIdRef = useRef(selectedAudioLayerId);
   selectedAudioLayerIdRef.current = selectedAudioLayerId;
-  const overlaysRef = useRef(overlays);
-  overlaysRef.current = overlays;
-  const selectedOverlayIdRef = useRef(selectedOverlayId);
-  selectedOverlayIdRef.current = selectedOverlayId;
   const transactionBaseRef = useRef<EditorHistorySnapshot | null>(null);
 
   const currentCanonical = useMemo(
-    () => serializeProjectState(editorSegments, exportOptions, audioLayers, overlays),
-    [audioLayers, editorSegments, exportOptions, overlays]
+    () => serializeProjectState(editorSegments, exportOptions, audioLayers),
+    [audioLayers, editorSegments, exportOptions]
   );
 
   const isDirty = useMemo(() => {
     if (activeProjectId !== null) {
       return currentCanonical !== savedBaselineJson;
     }
-    return editorSegments.length > 0 || audioLayers.length > 0 || overlays.length > 0;
+    return editorSegments.length > 0 || audioLayers.length > 0;
   }, [
     activeProjectId,
     audioLayers.length,
     currentCanonical,
     editorSegments.length,
-    overlays.length,
     savedBaselineJson,
   ]);
 
@@ -459,7 +408,6 @@ export function useEditorWorkspace() {
         savedBaselineJson,
         segments: editorSegments,
         audioLayers,
-        overlays,
         exportOptions,
       };
       window.localStorage.setItem(
@@ -476,7 +424,6 @@ export function useEditorWorkspace() {
     audioLayers,
     editorSegments,
     exportOptions,
-    overlays,
     savedBaselineJson,
   ]);
 
@@ -511,9 +458,7 @@ export function useEditorWorkspace() {
       audioLayersRef.current,
       selectedIdsRef.current,
       primaryIdRef.current,
-      selectedAudioLayerIdRef.current,
-      overlaysRef.current,
-      selectedOverlayIdRef.current
+      selectedAudioLayerIdRef.current
     );
   }, []);
 
@@ -524,12 +469,10 @@ export function useEditorWorkspace() {
     const prevJson = JSON.stringify({
       segments: base.segments,
       audioLayers: base.audioLayers,
-      overlays: base.overlays,
     });
     const currJson = JSON.stringify({
       segments: segmentsRef.current,
       audioLayers: audioLayersRef.current,
-      overlays: overlaysRef.current,
     });
     if (prevJson === currJson) return;
     pushSnapshot(base);
@@ -935,125 +878,19 @@ export function useEditorWorkspace() {
           ? target.selectedAudioLayerId
           : restoredAudioLayers[0]?.id ?? null;
 
-      const restoredOverlays = cloneOverlays(target.overlays ?? []);
-      const validOverlayIds = new Set(restoredOverlays.map((o) => o.id));
-      const nextOverlaySelected =
-        target.selectedOverlayId && validOverlayIds.has(target.selectedOverlayId)
-          ? target.selectedOverlayId
-          : restoredOverlays[0]?.id ?? null;
-
       segmentsRef.current = restoredSegments;
       audioLayersRef.current = restoredAudioLayers;
-      overlaysRef.current = restoredOverlays;
       selectedIdsRef.current = reconciled.selectedSegmentIds;
       primaryIdRef.current = reconciled.primarySelectedSegmentId;
       selectedAudioLayerIdRef.current = nextAudioSelected;
-      selectedOverlayIdRef.current = nextOverlaySelected;
 
       setEditorSegments(restoredSegments);
       setAudioLayers(restoredAudioLayers);
-      setOverlays(restoredOverlays);
       setSelectedSegmentIds(reconciled.selectedSegmentIds);
       setPrimarySelectedSegmentId(reconciled.primarySelectedSegmentId);
       setSelectedAudioLayerId(nextAudioSelected);
-      setSelectedOverlayId(nextOverlaySelected);
     },
     []
-  );
-
-  const selectOverlay = useCallback((overlayId: string | null) => {
-    selectedOverlayIdRef.current = overlayId;
-    setSelectedOverlayId(overlayId);
-  }, []);
-
-  const commitOverlays = useCallback(
-    (nextOverlays: EditorOverlayItem[], nextSelectedId: string | null, recordHistory = true) => {
-      if (recordHistory && !transactionBaseRef.current) {
-        pushSnapshot(
-          makeSnapshot(
-            segmentsRef.current,
-            audioLayersRef.current,
-            selectedIdsRef.current,
-            primaryIdRef.current,
-            selectedAudioLayerIdRef.current,
-            overlaysRef.current,
-            selectedOverlayIdRef.current
-          )
-        );
-      }
-      const normalized = nextOverlays.map(normalizeEditorOverlay);
-      overlaysRef.current = normalized;
-      selectedOverlayIdRef.current = nextSelectedId;
-      setOverlays(normalized);
-      setSelectedOverlayId(nextSelectedId);
-    },
-    [pushSnapshot]
-  );
-
-  const addOverlay = useCallback(
-    (item: EditorOverlayItem) => {
-      const normalized = normalizeEditorOverlay(item);
-      commitOverlays([...overlaysRef.current, normalized], normalized.id, true);
-      return normalized;
-    },
-    [commitOverlays]
-  );
-
-  const addOverlays = useCallback(
-    (items: EditorOverlayItem[]) => {
-      if (items.length === 0) return;
-      const normalized = items.map(normalizeEditorOverlay);
-      const last = normalized[normalized.length - 1];
-      commitOverlays([...overlaysRef.current, ...normalized], last?.id ?? null, true);
-    },
-    [commitOverlays]
-  );
-
-  const updateOverlay = useCallback(
-    (
-      overlayId: string,
-      patch: Partial<EditorOverlayItem>,
-      options?: { recordHistory?: boolean }
-    ) => {
-      const next = overlaysRef.current.map((o) =>
-        o.id === overlayId
-          ? normalizeEditorOverlay({
-              ...o,
-              ...patch,
-              payload: patch.payload ? ({ ...o.payload, ...patch.payload } as EditorOverlayItem["payload"]) : o.payload,
-            } as EditorOverlayItem)
-          : o
-      );
-      commitOverlays(next, selectedOverlayIdRef.current, options?.recordHistory ?? true);
-    },
-    [commitOverlays]
-  );
-
-  const removeOverlay = useCallback(
-    (overlayId: string) => {
-      const next = overlaysRef.current.filter((o) => o.id !== overlayId);
-      const nextSel =
-        selectedOverlayIdRef.current === overlayId ? (next[0]?.id ?? null) : selectedOverlayIdRef.current;
-      commitOverlays(next, nextSel, true);
-    },
-    [commitOverlays]
-  );
-
-  const duplicateOverlay = useCallback(
-    (overlayId: string) => {
-      const target = overlaysRef.current.find((o) => o.id === overlayId);
-      if (!target) return null;
-      const copy: EditorOverlayItem = normalizeEditorOverlay({
-        ...target,
-        id: makeEditorOverlayId(),
-        startSec: target.startSec + 0.5,
-        zIndex: target.zIndex + 1,
-        payload: { ...target.payload },
-      } as EditorOverlayItem);
-      commitOverlays([...overlaysRef.current, copy], copy.id, true);
-      return copy;
-    },
-    [commitOverlays]
   );
 
   const undo = useCallback(() => {
@@ -1066,9 +903,7 @@ export function useEditorWorkspace() {
         audioLayersRef.current,
         selectedIdsRef.current,
         primaryIdRef.current,
-        selectedAudioLayerIdRef.current,
-        overlaysRef.current,
-        selectedOverlayIdRef.current
+        selectedAudioLayerIdRef.current
       );
       applyHistoryTarget(target);
       return {
@@ -1088,9 +923,7 @@ export function useEditorWorkspace() {
         audioLayersRef.current,
         selectedIdsRef.current,
         primaryIdRef.current,
-        selectedAudioLayerIdRef.current,
-        overlaysRef.current,
-        selectedOverlayIdRef.current
+        selectedAudioLayerIdRef.current
       );
       applyHistoryTarget(target);
       return {
@@ -1120,7 +953,6 @@ export function useEditorWorkspace() {
     ): Promise<EditorProjectSummary> => {
       const currentSegments = segmentsRef.current;
       const currentAudioLayers = audioLayersRef.current;
-      const currentOverlays = overlaysRef.current;
       const currentExportOptions = exportOptionsRef.current;
       const layout = computeTimelineLayout(currentSegments);
       const targetId = options?.asNew ? null : activeProjectId;
@@ -1134,7 +966,6 @@ export function useEditorWorkspace() {
           version: 2,
           segments: currentSegments.map(toProjectSegmentData),
           audioLayers: currentAudioLayers.map(toProjectAudioLayerData),
-          overlays: cloneOverlays(currentOverlays),
           exportOptions: { ...currentExportOptions },
         },
       });
@@ -1142,8 +973,7 @@ export function useEditorWorkspace() {
       const baseline = serializeProjectState(
         currentSegments,
         currentExportOptions,
-        currentAudioLayers,
-        currentOverlays
+        currentAudioLayers
       );
       setActiveProjectId(summary.id);
       setActiveProjectName(summary.name);
@@ -1165,38 +995,32 @@ export function useEditorWorkspace() {
         project.segments.map((seg) => normalizeEditorSegment(seg))
       );
       const normalizedAudio = (project.audioLayers ?? []).map(normalizeEditorAudioLayer);
-      const normalizedOverlays = normalizeOverlayList(project.overlays ?? []);
       const normalizedOpts = normalizeExportOptions(project.exportOptions);
       const firstId = sanitized[0]?.id ?? null;
       const firstAudioId = normalizedAudio[0]?.id ?? null;
-      const firstOverlayId = normalizedOverlays[0]?.id ?? null;
 
       transactionBaseRef.current = null;
       setHistory({ past: [], future: [] });
       segmentsRef.current = sanitized;
       audioLayersRef.current = normalizedAudio;
-      overlaysRef.current = normalizedOverlays;
       exportOptionsRef.current = normalizedOpts;
       selectedIdsRef.current = firstId ? [firstId] : [];
       primaryIdRef.current = firstId;
       selectedAudioLayerIdRef.current = firstAudioId;
-      selectedOverlayIdRef.current = firstOverlayId;
 
       setEditorSegments(sanitized);
       setAudioLayers(normalizedAudio);
-      setOverlays(normalizedOverlays);
       setExportOptionsState(normalizedOpts);
       setSelectedSegmentIds(firstId ? [firstId] : []);
       setPrimarySelectedSegmentId(firstId);
       setSelectedAudioLayerId(firstAudioId);
-      setSelectedOverlayId(firstOverlayId);
       setActiveProjectId(project.id);
       setActiveProjectName(project.name);
       setActiveProjectUpdatedAt(project.updatedAt);
       setSavedBaselineJson(
         options?.markDirty
           ? "__missing_clips_dirty__"
-          : serializeProjectState(sanitized, normalizedOpts, normalizedAudio, normalizedOverlays)
+          : serializeProjectState(sanitized, normalizedOpts, normalizedAudio)
       );
     },
     []
@@ -1207,21 +1031,17 @@ export function useEditorWorkspace() {
     setHistory({ past: [], future: [] });
     segmentsRef.current = [];
     audioLayersRef.current = [];
-    overlaysRef.current = [];
     exportOptionsRef.current = { ...DEFAULT_EDITOR_EXPORT_OPTIONS };
     selectedIdsRef.current = [];
     primaryIdRef.current = null;
     selectedAudioLayerIdRef.current = null;
-    selectedOverlayIdRef.current = null;
 
     setEditorSegments([]);
     setAudioLayers([]);
-    setOverlays([]);
     setExportOptionsState({ ...DEFAULT_EDITOR_EXPORT_OPTIONS });
     setSelectedSegmentIds([]);
     setPrimarySelectedSegmentId(null);
     setSelectedAudioLayerId(null);
-    setSelectedOverlayId(null);
     setActiveProjectId(null);
     setActiveProjectName(null);
     setActiveProjectUpdatedAt(null);
@@ -1241,8 +1061,6 @@ export function useEditorWorkspace() {
     editorSegments,
     audioLayers,
     selectedAudioLayerId,
-    overlays,
-    selectedOverlayId,
     exportOptions,
     setExportOptions,
     activeProjectId,
@@ -1262,12 +1080,6 @@ export function useEditorWorkspace() {
     addAudioLayer,
     updateAudioLayer,
     removeAudioLayer,
-    selectOverlay,
-    addOverlay,
-    addOverlays,
-    updateOverlay,
-    removeOverlay,
-    duplicateOverlay,
     addSegmentFromPlayer,
     addClipsFromLibrary,
     updateSegment,

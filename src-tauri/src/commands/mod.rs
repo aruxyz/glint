@@ -8,20 +8,22 @@ use tokio::sync::Semaphore;
 use crate::db::Db;
 use crate::discovery::{count_pending_files, run_scan_task, ClipWatcher};
 use crate::error::{AppError, AppResult};
+use crate::exporter::args::{build_animated_export_args, build_compress_clip_args};
 use crate::exporter::ExportManager;
-use crate::media::kill_scanner::{run_kill_scan, KillScanManager};
-use crate::media::FfmpegCapabilities;
+use crate::media::{tokio_command_bg, FfmpegCapabilities};
 use crate::models::{
-    AppSettings, AspectMode, BatchExportStartResult, BootstrapState, ClipDetail, ClipIdEvent,
-    ClipMarker, CollectionKind, CollectionSummary, CustomExportPreset, CustomPresetInput,
-    DeleteClipsResult, DetectNvidiaResult, DetectedRecorder, EditorProjectSummary, ExportPreset,
-    GameSummary, HardlinkExportResult, ListClipsQuery, ListClipsResult, LoadEditorProjectResult,
-    MergeClipsRequest, ModifyCollectionClipsResult, OkResult, ProbedAudioFile, QueuedCountResult,
-    SaveEditorProjectRequest, SaveTrimmedClipRequest, ScanClipKillsResult, SetThumbnailResult,
-    SmartRules, SnapshotResult, SourceType, StartEditorExportRequest, StartExportRequest,
-    StartExportResult, StorageCleanupPreview, StorageCleanupResult, TagItem, WatchFolder,
+    AppSettings, AspectMode, BatchCompressResult, BatchExportStartResult, BootstrapState,
+    ClipDetail, ClipIdEvent, ClipMarker, CollectionKind, CollectionSummary, CustomExportPreset,
+    CustomPresetInput, DeleteClipsResult, DetectNvidiaResult, DetectedRecorder,
+    EditorProjectSummary, ExportAnimatedResult, ExportPreset, GameSummary, HardlinkExportResult,
+    ListClipsQuery, ListClipsResult, LoadEditorProjectResult, MergeClipsRequest,
+    ModifyCollectionClipsResult, OkResult, ProbedAudioFile, QueuedCountResult,
+    SaveEditorProjectRequest, SaveTrimmedClipRequest, SetThumbnailResult, SmartRules,
+    SnapshotResult, SourceType, SpaceSaverCandidate, SpaceSaverCompressProgressEvent,
+    StartEditorExportRequest, StartExportRequest, StartExportResult, StorageCleanupPreview,
+    StorageCleanupResult, TagItem, WatchFolder,
 };
-use crate::paths::{normalize_windows_path, AppPaths};
+use crate::paths::{normalize_windows_path, resolve_unique_output_path, AppPaths};
 use crate::win;
 
 pub struct AppState {
@@ -33,7 +35,6 @@ pub struct AppState {
     pub thumb_sem: Arc<Semaphore>,
     pub watcher: Arc<ClipWatcher>,
     pub exporter: ExportManager,
-    pub kill_scanner: KillScanManager,
     pub quitting: Arc<AtomicBool>,
 }
 
@@ -712,34 +713,327 @@ pub fn cancel_batch_export(state: State<'_, AppState>, batch_id: String) -> AppR
 }
 
 #[tauri::command]
-pub async fn scan_clip_kills(
+pub fn list_space_saver_candidates(
+    state: State<'_, AppState>,
+    min_size_mb: Option<u64>,
+) -> AppResult<Vec<SpaceSaverCandidate>> {
+    state.db.list_space_saver_candidates(
+        min_size_mb.unwrap_or(100),
+        &state.streamer_base_url,
+        &state.streamer_token,
+    )
+}
+
+#[tauri::command]
+pub fn recycle_clips(
     app: AppHandle,
     state: State<'_, AppState>,
-    clip_id: String,
-    file_path: String,
-    game: String,
-    start_sec: Option<f64>,
-    end_sec: Option<f64>,
-) -> AppResult<ScanClipKillsResult> {
+    clip_ids: Vec<String>,
+) -> AppResult<DeleteClipsResult> {
+    let targets = state.db.get_clips_by_ids(&clip_ids)?;
+    let mut trashed_ids = Vec::new();
+    let mut freed_bytes = 0i64;
+
+    for target in targets {
+        if win::move_file_to_recycle_bin(Path::new(&target.file_path)).is_ok() {
+            freed_bytes += target.file_size_bytes;
+            trashed_ids.push(target.id);
+        }
+    }
+
+    let removed_count = state.db.delete_clips_by_ids(&trashed_ids)? as i64;
+    for clip_id in trashed_ids {
+        let _ = app.emit("clip:removed", ClipIdEvent { clip_id });
+    }
+
+    Ok(DeleteClipsResult {
+        removed_count,
+        freed_bytes,
+    })
+}
+
+fn replace_file_safely(src_tmp: &Path, dest: &Path) -> AppResult<()> {
+    let backup = dest.with_extension(format!("glint_bak_{}", uuid::Uuid::new_v4()));
+    std::fs::rename(dest, &backup)?;
+    if let Err(err) = std::fs::rename(src_tmp, dest) {
+        let _ = std::fs::rename(&backup, dest);
+        return Err(AppError::Io(err));
+    }
+    let _ = std::fs::remove_file(&backup);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn batch_compress_clips(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    clip_ids: Vec<String>,
+    target_crf: Option<u8>,
+) -> AppResult<BatchCompressResult> {
     if !state.capabilities.available {
         return Err(AppError::Process(
             "ffmpeg is not installed or unavailable on PATH".to_string(),
         ));
     }
-    let _ = clip_id;
-    run_kill_scan(
-        app,
-        state.kill_scanner.clone(),
-        file_path,
-        game,
-        start_sec,
-        end_sec,
-    )
-    .await
+
+    let targets = state.db.get_clips_by_ids(&clip_ids)?;
+    let total = targets.len();
+    let crf = target_crf.unwrap_or(24).clamp(16, 35);
+    let hw_encoders = state.capabilities.hardware_encoders();
+    let job_id = uuid::Uuid::new_v4().to_string();
+
+    let mut compressed_count = 0i64;
+    let mut skipped_count = 0i64;
+    let mut failed_count = 0i64;
+    let mut freed_bytes = 0i64;
+    let mut errors = Vec::new();
+
+    for (index, target) in targets.into_iter().enumerate() {
+        let src_path = normalize_windows_path(Path::new(&target.file_path));
+        if !src_path.is_file() {
+            failed_count += 1;
+            let msg = format!("File missing: {}", target.file_path);
+            errors.push(msg.clone());
+            let _ = app.emit(
+                "space-saver:compress-progress",
+                SpaceSaverCompressProgressEvent {
+                    job_id: job_id.clone(),
+                    clip_id: target.id,
+                    index,
+                    total,
+                    status: "failed".to_string(),
+                    saved_bytes: 0,
+                    detail: Some(msg),
+                },
+            );
+            continue;
+        }
+
+        let _ = app.emit(
+            "space-saver:compress-progress",
+            SpaceSaverCompressProgressEvent {
+                job_id: job_id.clone(),
+                clip_id: target.id.clone(),
+                index,
+                total,
+                status: "compressing".to_string(),
+                saved_bytes: 0,
+                detail: None,
+            },
+        );
+
+        let parent = src_path.parent().unwrap_or_else(|| Path::new("."));
+        let stem = src_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("clip");
+        let tmp_path = parent.join(format!("{stem}.glint_tmp_{}.mp4", uuid::Uuid::new_v4()));
+
+        let mut encode_ok = false;
+        let mut last_err = String::new();
+        for &encoder in &hw_encoders {
+            let args = build_compress_clip_args(&src_path, &tmp_path, encoder, crf);
+            let output = tokio_command_bg("ffmpeg").args(&args).output().await;
+            match output {
+                Ok(out) if out.status.success() && tmp_path.is_file() => {
+                    encode_ok = true;
+                    break;
+                }
+                Ok(out) => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    last_err = e.to_string();
+                }
+            }
+        }
+
+        if !encode_ok {
+            failed_count += 1;
+            let msg = if last_err.is_empty() {
+                "Compression failed".to_string()
+            } else {
+                last_err
+            };
+            errors.push(msg.clone());
+            let _ = app.emit(
+                "space-saver:compress-progress",
+                SpaceSaverCompressProgressEvent {
+                    job_id: job_id.clone(),
+                    clip_id: target.id,
+                    index,
+                    total,
+                    status: "failed".to_string(),
+                    saved_bytes: 0,
+                    detail: Some(msg),
+                },
+            );
+            continue;
+        }
+
+        let new_size = std::fs::metadata(&tmp_path)
+            .map(|m| m.len() as i64)
+            .unwrap_or(0);
+        if new_size <= 0 || new_size >= target.file_size_bytes {
+            let _ = std::fs::remove_file(&tmp_path);
+            skipped_count += 1;
+            let _ = app.emit(
+                "space-saver:compress-progress",
+                SpaceSaverCompressProgressEvent {
+                    job_id: job_id.clone(),
+                    clip_id: target.id,
+                    index,
+                    total,
+                    status: "skipped".to_string(),
+                    saved_bytes: 0,
+                    detail: Some("Compressed file was not smaller than original".to_string()),
+                },
+            );
+            continue;
+        }
+
+        if let Err(err) = replace_file_safely(&tmp_path, &src_path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            failed_count += 1;
+            let msg = err.to_string();
+            errors.push(msg.clone());
+            let _ = app.emit(
+                "space-saver:compress-progress",
+                SpaceSaverCompressProgressEvent {
+                    job_id: job_id.clone(),
+                    clip_id: target.id,
+                    index,
+                    total,
+                    status: "failed".to_string(),
+                    saved_bytes: 0,
+                    detail: Some(msg),
+                },
+            );
+            continue;
+        }
+
+        let saved = target.file_size_bytes - new_size;
+        state.db.update_clip_file_size_bytes(&target.id, new_size)?;
+        compressed_count += 1;
+        freed_bytes += saved;
+
+        let _ = app.emit(
+            "space-saver:compress-progress",
+            SpaceSaverCompressProgressEvent {
+                job_id: job_id.clone(),
+                clip_id: target.id,
+                index,
+                total,
+                status: "compressed".to_string(),
+                saved_bytes: saved,
+                detail: None,
+            },
+        );
+    }
+
+    let _ = app.emit(
+        "space-saver:compress-progress",
+        SpaceSaverCompressProgressEvent {
+            job_id: job_id.clone(),
+            clip_id: String::new(),
+            index: total,
+            total,
+            status: "done".to_string(),
+            saved_bytes: freed_bytes,
+            detail: None,
+        },
+    );
+
+    Ok(BatchCompressResult {
+        job_id,
+        compressed_count,
+        skipped_count,
+        failed_count,
+        freed_bytes,
+        errors,
+    })
 }
 
 #[tauri::command]
-pub fn cancel_kill_scan(state: State<'_, AppState>, job_id: String) -> AppResult<OkResult> {
-    let ok = state.kill_scanner.cancel(&job_id);
-    Ok(OkResult { ok })
+pub async fn export_clip_animated(
+    state: State<'_, AppState>,
+    clip_id: String,
+    start_sec: Option<f64>,
+    end_sec: Option<f64>,
+    format: String,
+    fps: u32,
+    max_width: u32,
+) -> AppResult<ExportAnimatedResult> {
+    if !state.capabilities.available {
+        return Err(AppError::Process(
+            "ffmpeg is not installed or unavailable on PATH".to_string(),
+        ));
+    }
+
+    let mut targets = state.db.get_clips_by_ids(&[clip_id.clone()])?;
+    let target = targets
+        .pop()
+        .ok_or_else(|| AppError::NotFound(format!("Clip '{clip_id}' not found")))?;
+
+    let src_path = normalize_windows_path(Path::new(&target.file_path));
+    if !src_path.is_file() {
+        return Err(AppError::NotFound(format!(
+            "Clip file not found: {}",
+            target.file_path
+        )));
+    }
+
+    let ext = match format.trim().to_ascii_lowercase().as_str() {
+        "gif" => "gif",
+        "webp" => "webp",
+        other => {
+            return Err(AppError::InvalidInput(format!(
+                "Unsupported animated format '{other}'. Expected 'gif' or 'webp'."
+            )));
+        }
+    };
+
+    let settings = state.db.get_settings(&state.paths.default_settings())?;
+    let export_dir =
+        resolve_export_output_dir(&settings.export_output_dir, &state.paths.default_export_dir);
+    std::fs::create_dir_all(&export_dir)?;
+
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("clip");
+    let output_path = resolve_unique_output_path(&export_dir, &format!("{stem}_animated"), ext)?;
+    let args = build_animated_export_args(
+        &src_path,
+        &output_path,
+        start_sec,
+        end_sec,
+        ext,
+        fps,
+        max_width,
+    )
+    .map_err(AppError::InvalidInput)?;
+
+    let out = tokio_command_bg("ffmpeg")
+        .args(&args)
+        .output()
+        .await
+        .map_err(|e| AppError::Process(format!("Failed to launch ffmpeg: {e}")))?;
+
+    if !out.status.success() || !output_path.is_file() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(AppError::Process(if stderr.is_empty() {
+            "Animated export failed".to_string()
+        } else {
+            stderr
+        }));
+    }
+
+    let size_bytes = std::fs::metadata(&output_path)?.len() as i64;
+    Ok(ExportAnimatedResult {
+        output_path: output_path.to_string_lossy().to_string(),
+        size_bytes,
+    })
 }

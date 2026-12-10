@@ -546,65 +546,6 @@ pub struct MissingProjectAudioLayer {
     pub reason: String,
 }
 
-fn default_overlay_center() -> f64 {
-    0.5
-}
-
-fn default_overlay_scale() -> f64 {
-    1.0
-}
-
-fn default_overlay_opacity() -> f64 {
-    1.0
-}
-
-fn default_overlay_duration() -> f64 {
-    2.5
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EditorOverlayKind {
-    Text,
-    Killfeed,
-    ProgressBar,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EditorOverlayItem {
-    pub id: String,
-    pub kind: EditorOverlayKind,
-    #[serde(default)]
-    pub start_sec: f64,
-    #[serde(default = "default_overlay_duration")]
-    pub duration_sec: f64,
-    #[serde(default)]
-    pub z_index: i32,
-    #[serde(default = "default_overlay_center")]
-    pub x: f64,
-    #[serde(default = "default_overlay_center")]
-    pub y: f64,
-    #[serde(default = "default_overlay_scale")]
-    pub scale: f64,
-    #[serde(default = "default_overlay_opacity")]
-    pub opacity: f64,
-    #[serde(default)]
-    pub payload: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExportOverlayInput {
-    pub path: String,
-    pub start_sec: f64,
-    pub end_sec: f64,
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
 fn default_facecam_mode() -> String {
     "none".to_string()
 }
@@ -725,31 +666,6 @@ impl Default for ColorGradeConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DetectedKillEvent {
-    pub id: String,
-    pub timestamp_sec: f64,
-    pub confidence: f64,
-    pub game: String,
-    pub label: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScanClipKillsResult {
-    pub job_id: String,
-    pub events: Vec<DetectedKillEvent>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KillScanProgressEvent {
-    pub job_id: String,
-    pub progress: f64,
-    pub status: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct StartEditorExportRequest {
     pub segments: Vec<EditorSegmentInput>,
     #[serde(default)]
@@ -758,8 +674,6 @@ pub struct StartEditorExportRequest {
     pub vertical_style: String,
     #[serde(default)]
     pub facecam_layout: Option<FacecamLayoutConfig>,
-    #[serde(default)]
-    pub overlays: Vec<ExportOverlayInput>,
     #[serde(default)]
     pub color_grade: Option<ColorGradeConfig>,
     #[serde(default)]
@@ -814,6 +728,45 @@ pub struct QueuedCountResult {
 pub struct DeleteClipsResult {
     pub removed_count: i64,
     pub freed_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceSaverCandidate {
+    pub clip: ClipSummary,
+    pub is_in_project: bool,
+    pub is_protected: bool,
+    pub estimated_savings_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceSaverCompressProgressEvent {
+    pub job_id: String,
+    pub clip_id: String,
+    pub index: usize,
+    pub total: usize,
+    pub status: String,
+    pub saved_bytes: i64,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchCompressResult {
+    pub job_id: String,
+    pub compressed_count: i64,
+    pub skipped_count: i64,
+    pub failed_count: i64,
+    pub freed_bytes: i64,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportAnimatedResult {
+    pub output_path: String,
+    pub size_bytes: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -973,8 +926,6 @@ pub struct EditorProjectPayload {
     pub segments: Vec<EditorProjectSegmentData>,
     #[serde(default)]
     pub audio_layers: Vec<EditorAudioLayerData>,
-    #[serde(default)]
-    pub overlays: Vec<EditorOverlayItem>,
     pub export_options: EditorExportOptions,
 }
 
@@ -1028,8 +979,6 @@ pub struct EditorProjectDetail {
     pub updated_at: String,
     pub segments: Vec<EditorProjectSegment>,
     pub audio_layers: Vec<EditorAudioLayer>,
-    #[serde(default)]
-    pub overlays: Vec<EditorOverlayItem>,
     pub export_options: EditorExportOptions,
 }
 
@@ -1181,7 +1130,6 @@ mod tests {
 
         let parsed: super::EditorProjectPayload =
             serde_json::from_str(json).expect("deserialize v0.3.0 EditorProjectPayload");
-        assert!(parsed.overlays.is_empty());
         assert!(parsed.export_options.facecam_layout.is_none());
         assert!(parsed.export_options.color_grade.is_none());
     }
@@ -1196,7 +1144,6 @@ mod tests {
 
         let parsed: super::StartEditorExportRequest =
             serde_json::from_str(json).expect("deserialize v0.3.0 StartEditorExportRequest");
-        assert!(parsed.overlays.is_empty());
         assert!(parsed.facecam_layout.is_none());
         assert!(parsed.color_grade.is_none());
     }

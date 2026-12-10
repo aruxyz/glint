@@ -35,6 +35,7 @@ interface SidebarProps {
   onCreateSmartCollection?: () => void;
   onEditSmartCollection?: (collection: CollectionSummary) => void;
   onOpenStorageSettings: () => void;
+  onOpenSpaceSaver?: () => void;
   onOpenAsRealFolder: (collection: CollectionSummary) => void;
   onMergeCollection: (collection: CollectionSummary) => void;
   onRenameCollection: (collection: CollectionSummary) => void;
@@ -65,6 +66,7 @@ export function Sidebar({
   onCreateSmartCollection,
   onEditSmartCollection,
   onOpenStorageSettings,
+  onOpenSpaceSaver,
   onOpenAsRealFolder,
   onMergeCollection,
   onRenameCollection,
@@ -368,7 +370,7 @@ export function Sidebar({
         </div>
       </nav>
 
-      <div className="border-t border-[var(--border-hairline)] p-3">
+      <div className="space-y-2 border-t border-[var(--border-hairline)] p-3">
         <button
           type="button"
           onClick={onOpenStorageSettings}
@@ -400,6 +402,20 @@ export function Sidebar({
             />
           </div>
         </button>
+
+        {onOpenSpaceSaver && (
+          <button
+            type="button"
+            onClick={onOpenSpaceSaver}
+            className="btn-secondary min-h-[32px] w-full justify-between px-2.5 text-[12px] [@media(pointer:coarse)]:min-h-[44px]"
+          >
+            <span className="flex items-center gap-1.5">
+              <HardDrive className="h-3.5 w-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
+              <span>Space Saver</span>
+            </span>
+            <span className="text-[11px] text-[var(--text-muted)]">Clean</span>
+          </button>
+        )}
       </div>
     </aside>
   );

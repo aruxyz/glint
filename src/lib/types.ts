@@ -288,73 +288,7 @@ export type EditorTransitionOut = "cut" | "fade";
 export type EditorFraming = "fit" | "fill" | "stretch";
 export type EditorExportPreset = "original" | "discord_10mb" | "discord_25mb";
 export type EditorVerticalStyle = "blur" | "crop" | "facecam_split" | "facecam_circle";
-export type EditorWorkspaceTab = "segments" | "adjust" | "export" | "extensions";
-
-export type EditorOverlayKind = "text" | "killfeed" | "progress_bar";
-
-export interface EditorTextOverlayPayload {
-  text: string;
-  fontSize: number;
-  color: string;
-  bgColor?: string;
-  align: "left" | "center" | "right";
-  bold: boolean;
-}
-
-export interface EditorKillfeedOverlayPayload {
-  game: "valorant" | "cs2";
-  killer: string;
-  victim: string;
-  weapon: string;
-  headshot: boolean;
-  teamColor: "teal" | "red" | "gold";
-}
-
-export interface EditorProgressBarOverlayPayload {
-  style: "solid" | "pill" | "segmented";
-  heightPx: number;
-  accentColor: string;
-  trackColor: string;
-  position: "top" | "bottom";
-}
-
-export type EditorOverlayItem =
-  | {
-      id: string;
-      kind: "text";
-      startSec: number;
-      durationSec: number;
-      zIndex: number;
-      x: number;
-      y: number;
-      scale: number;
-      opacity: number;
-      payload: EditorTextOverlayPayload;
-    }
-  | {
-      id: string;
-      kind: "killfeed";
-      startSec: number;
-      durationSec: number;
-      zIndex: number;
-      x: number;
-      y: number;
-      scale: number;
-      opacity: number;
-      payload: EditorKillfeedOverlayPayload;
-    }
-  | {
-      id: string;
-      kind: "progress_bar";
-      startSec: number;
-      durationSec: number;
-      zIndex: number;
-      x: number;
-      y: number;
-      scale: number;
-      opacity: number;
-      payload: EditorProgressBarOverlayPayload;
-    };
+export type EditorWorkspaceTab = "segments" | "adjust" | "export";
 
 export type FacecamLayoutMode = "none" | "split" | "circle";
 
@@ -389,18 +323,35 @@ export interface ColorGradeConfig {
   intensity: number;
 }
 
-export interface DetectedKillEvent {
-  id: string;
-  timestampSec: number;
-  confidence: number;
-  game: "valorant" | "cs2";
-  label: string;
+export interface SpaceSaverCandidate {
+  clip: ClipSummary;
+  isInProject: boolean;
+  isProtected: boolean;
+  estimatedSavingsBytes: number;
 }
 
-export interface KillScanProgressPayload {
+export interface SpaceSaverCompressProgressEvent {
   jobId: string;
-  progress: number;
-  status: "scanning" | "done" | "cancelled" | "error";
+  clipId: string;
+  index: number;
+  total: number;
+  status: string;
+  savedBytes: number;
+  detail?: string | null;
+}
+
+export interface BatchCompressResult {
+  jobId: string;
+  compressedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  freedBytes: number;
+  errors: string[];
+}
+
+export interface ExportAnimatedResult {
+  outputPath: string;
+  sizeBytes: number;
 }
 
 export type SmartRuleField =
@@ -430,17 +381,6 @@ export interface SmartRuleCondition {
 export interface SmartRules {
   match_mode: "all" | "any";
   conditions: SmartRuleCondition[];
-}
-
-export interface RasterizedOverlayDescriptor {
-  id: string;
-  pngBase64: string;
-  startSec: number;
-  endSec: number;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
 }
 
 export interface EditorSegment {
@@ -547,8 +487,6 @@ export interface StartEditorExportRequest {
   verticalStyle: EditorVerticalStyle | "none";
   verticalMode?: "none" | "blur" | "crop" | "facecam_split" | "facecam_circle";
   facecamLayout?: FacecamLayoutConfig;
-  overlays?: EditorOverlayItem[];
-  rasterizedOverlays?: RasterizedOverlayDescriptor[];
   colorGrade?: ColorGradeConfig;
   normalizeAudio: boolean;
   copyToClipboard: boolean;
@@ -595,7 +533,6 @@ export interface EditorProjectPayload {
   version: 1 | 2;
   segments: EditorProjectSegmentData[];
   audioLayers?: EditorAudioLayerData[];
-  overlays?: EditorOverlayItem[];
   exportOptions: EditorExportOptions;
 }
 
@@ -622,7 +559,6 @@ export interface EditorProjectDetail {
   updatedAt: string;
   segments: EditorSegment[];
   audioLayers: EditorAudioLayer[];
-  overlays?: EditorOverlayItem[];
   exportOptions: EditorExportOptions;
 }
 

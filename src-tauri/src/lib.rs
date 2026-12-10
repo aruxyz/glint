@@ -22,7 +22,6 @@ use crate::commands::AppState;
 use crate::db::Db;
 use crate::discovery::{run_scan_task, ClipWatcher};
 use crate::exporter::ExportManager;
-use crate::media::kill_scanner::KillScanManager;
 use crate::paths::AppPaths;
 
 fn open_or_recreate_main_window(app: &AppHandle) {
@@ -87,7 +86,6 @@ pub fn run() {
                 thumb_sem,
                 watcher,
                 exporter: ExportManager::new(),
-                kill_scanner: KillScanManager::new(),
                 quitting,
             });
 
@@ -200,8 +198,10 @@ pub fn run() {
             commands::delete_custom_preset,
             commands::start_batch_export,
             commands::cancel_batch_export,
-            commands::scan_clip_kills,
-            commands::cancel_kill_scan,
+            commands::list_space_saver_candidates,
+            commands::recycle_clips,
+            commands::batch_compress_clips,
+            commands::export_clip_animated,
             commands::set_clip_thumbnail,
             commands::capture_frame_snapshot,
             commands::copy_file_to_clipboard,

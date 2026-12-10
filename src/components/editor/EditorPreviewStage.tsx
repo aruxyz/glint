@@ -11,20 +11,14 @@ import { useEditorAudioPreview } from "../../hooks/useEditorAudioPreview";
 import type {
   EditorAudioLayer,
   EditorExportOptions,
-  EditorOverlayItem,
   EditorSegment,
   FacecamLayoutConfig,
 } from "../../lib/types";
-import {
-  KillfeedBannerRenderer,
-  ProgressBarOverlayRenderer,
-} from "./OverlayRenderers";
 
 interface EditorPreviewStageProps {
   segments: EditorSegment[];
   audioLayers: EditorAudioLayer[];
   playheadSec: number;
-  totalDurationSec?: number;
   activeIndex: number;
   activeSegment: EditorSegment | null;
   outgoingSegment: EditorSegment | null;
@@ -38,17 +32,7 @@ interface EditorPreviewStageProps {
   pulseIcon: "play" | "pause" | null;
   showVerticalGuide: boolean;
   exportOptions: EditorExportOptions;
-  overlays?: EditorOverlayItem[];
-  selectedOverlayId?: string | null;
-  onSelectOverlay?: (overlayId: string | null) => void;
-  onUpdateOverlay?: (
-    overlayId: string,
-    patch: Partial<EditorOverlayItem>,
-    options?: { recordHistory?: boolean }
-  ) => void;
   onUpdateFacecamLayout?: (patch: Partial<FacecamLayoutConfig>) => void;
-  onBeginHistoryTransaction?: () => void;
-  onCommitHistoryTransaction?: () => void;
   onTogglePlay: () => void;
   onOpenClipPicker: () => void;
 }
@@ -104,7 +88,6 @@ export function EditorPreviewStage({
   segments,
   audioLayers,
   playheadSec,
-  totalDurationSec = 0,
   activeIndex,
   activeSegment,
   outgoingSegment,
@@ -118,13 +101,7 @@ export function EditorPreviewStage({
   pulseIcon,
   showVerticalGuide,
   exportOptions,
-  overlays = [],
-  selectedOverlayId = null,
-  onSelectOverlay,
-  onUpdateOverlay,
   onUpdateFacecamLayout,
-  onBeginHistoryTransaction,
-  onCommitHistoryTransaction,
   onTogglePlay,
   onOpenClipPicker,
 }: EditorPreviewStageProps) {
@@ -138,15 +115,7 @@ export function EditorPreviewStage({
   const primaryVideoRef = useRef<HTMLVideoElement>(null);
   const outgoingVideoRef = useRef<HTMLVideoElement>(null);
   const facecamVideoRef = useRef<HTMLVideoElement>(null);
-  const stageContainerRef = useRef<HTMLDivElement>(null);
   const verticalFrameRef = useRef<HTMLDivElement>(null);
-  const [overlayDrag, setOverlayDrag] = useState<{
-    overlayId: string;
-    startX: number;
-    startY: number;
-    origX: number;
-    origY: number;
-  } | null>(null);
   const [circleDrag, setCircleDrag] = useState<{
     mode: "move" | "resize";
     startX: number;
@@ -342,39 +311,6 @@ export function EditorPreviewStage({
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
   }, [clipLocalTimeSec, isCrossfading, outgoingClipLocalTimeSec, outgoingSrc, primarySrc]);
 
-  // Overlay drag-to-reposition on stage
-  useEffect(() => {
-    if (!overlayDrag || !onUpdateOverlay) return;
-    const onMove = (e: PointerEvent) => {
-      const container = stageContainerRef.current;
-      if (!container) return;
-      const rect = container.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const dx = (e.clientX - overlayDrag.startX) / rect.width;
-      const dy = (e.clientY - overlayDrag.startY) / rect.height;
-      onUpdateOverlay(
-        overlayDrag.overlayId,
-        {
-          x: Math.max(0.05, Math.min(0.95, overlayDrag.origX + dx)),
-          y: Math.max(0.05, Math.min(0.95, overlayDrag.origY + dy)),
-        },
-        { recordHistory: false }
-      );
-    };
-    const onUp = () => {
-      setOverlayDrag(null);
-      onCommitHistoryTransaction?.();
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-    return () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-    };
-  }, [onCommitHistoryTransaction, onUpdateOverlay, overlayDrag]);
-
   // Circle facecam drag & resize on stage
   useEffect(() => {
     if (!circleDrag || !onUpdateFacecamLayout) return;
@@ -407,12 +343,6 @@ export function EditorPreviewStage({
       window.removeEventListener("pointercancel", onUp);
     };
   }, [circleDrag, onUpdateFacecamLayout]);
-
-  const activeOverlays = useMemo(() => {
-    return overlays
-      .filter((o) => playheadSec >= o.startSec && playheadSec <= o.startSec + o.durationSec)
-      .sort((a, b) => a.zIndex - b.zIndex);
-  }, [overlays, playheadSec]);
 
   const facecamLayout = useMemo(
     () => normalizeFacecamLayout(exportOptions.facecamLayout ?? DEFAULT_FACECAM_LAYOUT),
@@ -447,7 +377,6 @@ export function EditorPreviewStage({
 
   return (
     <div
-      ref={stageContainerRef}
       data-testid="editor-preview-stage"
       className={`relative flex min-h-[180px] flex-1 items-center justify-center overflow-hidden rounded-[12px] ${
         segments.length === 0
@@ -673,81 +602,6 @@ export function EditorPreviewStage({
               </div>
             </div>
           )}
-
-          {/* Active Timed Overlays */}
-          {activeOverlays.map((item) => {
-            const isSelected = item.id === selectedOverlayId;
-            if (item.kind === "progress_bar") {
-              const progressRatio = totalDurationSec > 0 ? playheadSec / totalDurationSec : 0;
-              return (
-                <div
-                  key={item.id}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectOverlay?.(item.id);
-                  }}
-                  style={{ opacity: item.opacity, zIndex: 20 + item.zIndex }}
-                  className={`absolute right-0 left-0 cursor-pointer ${
-                    item.payload.position === "top" ? "top-0" : "bottom-0"
-                  } ${isSelected ? "outline outline-[1.5px] outline-[var(--accent-primary)]" : ""}`}
-                >
-                  <ProgressBarOverlayRenderer
-                    payload={item.payload}
-                    progressRatio={progressRatio}
-                  />
-                </div>
-              );
-            }
-
-            return (
-              <div
-                key={item.id}
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  onSelectOverlay?.(item.id);
-                  onBeginHistoryTransaction?.();
-                  setOverlayDrag({
-                    overlayId: item.id,
-                    startX: e.clientX,
-                    startY: e.clientY,
-                    origX: item.x,
-                    origY: item.y,
-                  });
-                }}
-                style={{
-                  left: `${item.x * 100}%`,
-                  top: `${item.y * 100}%`,
-                  transform: `translate(-50%, -50%) scale(${item.scale})`,
-                  opacity: item.opacity,
-                  zIndex: 20 + item.zIndex,
-                  outline: isSelected ? "1.5px solid var(--accent-primary)" : undefined,
-                  outlineOffset: isSelected ? "3px" : undefined,
-                }}
-                className="absolute cursor-grab rounded-[6px] select-none active:cursor-grabbing"
-              >
-                {item.kind === "text" ? (
-                  <div
-                    className="whitespace-pre-wrap rounded-[6px] px-2.5 py-1 leading-tight"
-                    style={{
-                      fontSize: `${Math.max(12, Math.round(item.payload.fontSize * 0.6))}px`,
-                      color: item.payload.color,
-                      backgroundColor: item.payload.bgColor || "transparent",
-                      textAlign: item.payload.align,
-                      fontWeight: item.payload.bold ? 700 : 500,
-                      textShadow:
-                        !item.payload.bgColor || item.payload.bgColor === "transparent"
-                          ? "0 1px 4px rgba(15,23,42,0.75)"
-                          : undefined,
-                    }}
-                  >
-                    {item.payload.text || "Text"}
-                  </div>
-                ) : (
-                  <KillfeedBannerRenderer payload={item.payload} />
-                )}
-              </div>
-            );
-          })}
 
           {activeSegment && (
             <div className="font-mono-tabular pointer-events-none absolute top-3 right-3 rounded-[6px] bg-[var(--surface-scrim-dark)] px-2 py-0.5 text-[11px] font-medium text-white">

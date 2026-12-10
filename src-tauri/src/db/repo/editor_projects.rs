@@ -10,7 +10,7 @@ use super::{
 };
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    ClipSummary, EditorAudioLayer, EditorOverlayItem, EditorProjectDetail, EditorProjectPayload,
+    ClipSummary, EditorAudioLayer, EditorProjectDetail, EditorProjectPayload,
     EditorProjectSegment, EditorProjectSummary, LoadEditorProjectResult, MissingProjectAudioLayer,
     MissingProjectSegment, SaveEditorProjectRequest,
 };
@@ -463,44 +463,6 @@ impl Db {
             });
         }
 
-        let rehydrated_overlays: Vec<EditorOverlayItem> = payload
-            .overlays
-            .into_iter()
-            .map(|mut item| {
-                item.start_sec = if item.start_sec.is_finite() {
-                    item.start_sec.max(0.0)
-                } else {
-                    0.0
-                };
-                item.duration_sec = if item.duration_sec.is_finite() {
-                    item.duration_sec.max(0.25)
-                } else {
-                    0.25
-                };
-                item.x = if item.x.is_finite() {
-                    item.x.clamp(0.0, 1.0)
-                } else {
-                    0.5
-                };
-                item.y = if item.y.is_finite() {
-                    item.y.clamp(0.0, 1.0)
-                } else {
-                    0.5
-                };
-                item.scale = if item.scale.is_finite() {
-                    item.scale.clamp(0.25, 3.0)
-                } else {
-                    1.0
-                };
-                item.opacity = if item.opacity.is_finite() {
-                    item.opacity.clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                item
-            })
-            .collect();
-
         Ok(LoadEditorProjectResult {
             project: EditorProjectDetail {
                 id,
@@ -509,7 +471,6 @@ impl Db {
                 updated_at,
                 segments: rehydrated_segments,
                 audio_layers: rehydrated_audio_layers,
-                overlays: rehydrated_overlays,
                 export_options: payload.export_options,
             },
             missing_segments,
@@ -582,7 +543,6 @@ mod tests {
                 version: 1,
                 segments: Vec::new(),
                 audio_layers: Vec::new(),
-                overlays: Vec::new(),
                 export_options: sample_export_options(),
             },
         };
@@ -609,7 +569,6 @@ mod tests {
                 version: 1,
                 segments: Vec::new(),
                 audio_layers: Vec::new(),
-                overlays: Vec::new(),
                 export_options: sample_export_options(),
             },
         };
@@ -679,7 +638,6 @@ mod tests {
             total_duration_sec: 25.0,
             data: EditorProjectPayload {
                 version: 1,
-                overlays: Vec::new(),
                 segments: vec![
                     EditorProjectSegmentData {
                         id: "seg-deleted".to_string(),
@@ -833,7 +791,6 @@ mod tests {
             data: EditorProjectPayload {
                 version: 2,
                 segments: Vec::new(),
-                overlays: Vec::new(),
                 audio_layers: vec![
                     EditorAudioLayerData {
                         id: "aud-1".to_string(),
@@ -947,7 +904,6 @@ mod tests {
             total_duration_sec: 4.5,
             data: EditorProjectPayload {
                 version: 2,
-                overlays: Vec::new(),
                 segments: vec![
                     EditorProjectSegmentData {
                         id: "d1".to_string(),
@@ -1011,11 +967,8 @@ mod tests {
     }
 
     #[test]
-    fn save_and_load_v040_overlays_facecam_and_color_grade() {
-        use crate::models::{
-            ColorGradeConfig, EditorOverlayItem, EditorOverlayKind, FacecamLayoutConfig,
-            FacecamSourceCrop,
-        };
+    fn save_and_load_v040_facecam_and_color_grade() {
+        use crate::models::{ColorGradeConfig, FacecamLayoutConfig, FacecamSourceCrop};
 
         let db = Db::open_in_memory().expect("open in-memory db");
         let save_req = SaveEditorProjectRequest {
@@ -1027,18 +980,6 @@ mod tests {
                 version: 3,
                 segments: Vec::new(),
                 audio_layers: Vec::new(),
-                overlays: vec![EditorOverlayItem {
-                    id: "ov-1".to_string(),
-                    kind: EditorOverlayKind::Text,
-                    start_sec: -1.0,
-                    duration_sec: 0.1,
-                    z_index: 2,
-                    x: 1.5,
-                    y: 0.2,
-                    scale: 5.0,
-                    opacity: 0.85,
-                    payload: serde_json::json!({"text": "ACE!"}),
-                }],
                 export_options: EditorExportOptions {
                     preset: "original".to_string(),
                     vertical916: true,
@@ -1071,12 +1012,6 @@ mod tests {
             .load_editor_project(&saved.id, "http://127.0.0.1:43210", "tok")
             .expect("load v040 project");
 
-        assert_eq!(loaded.project.overlays.len(), 1);
-        let ov = &loaded.project.overlays[0];
-        assert!((ov.start_sec - 0.0).abs() < f64::EPSILON);
-        assert!((ov.duration_sec - 0.25).abs() < f64::EPSILON);
-        assert!((ov.x - 1.0).abs() < f64::EPSILON);
-        assert!((ov.scale - 3.0).abs() < f64::EPSILON);
         assert_eq!(
             loaded
                 .project

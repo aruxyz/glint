@@ -471,7 +471,6 @@ impl ExportManager {
                 &job_id_spawn,
                 &timeline.segments,
                 &timeline.audio_layers,
-                &timeline.overlays,
                 timeline.facecam_layout.as_ref(),
                 timeline.color_grade.as_ref(),
                 &output_path,

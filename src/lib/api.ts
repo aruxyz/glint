@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AppSettings,
+  BatchCompressResult,
   BatchExportCompletedPayload,
   BatchExportProgressPayload,
   BatchExportStartResult,
@@ -16,13 +17,13 @@ import type {
   CollectionSummary,
   CustomExportPreset,
   CustomPresetInput,
-  DetectedKillEvent,
   DetectedRecorder,
   DetectNvidiaResult,
   EditorProjectPayload,
   EditorProjectSegmentData,
   EditorProjectSummary,
   EditorSegment,
+  ExportAnimatedResult,
   ExportCompletedPayload,
   ExportFailedPayload,
   ExportPreset,
@@ -43,6 +44,8 @@ import type {
   SetClipThumbnailResult,
   SmartRules,
   SourceType,
+  SpaceSaverCandidate,
+  SpaceSaverCompressProgressEvent,
   StartEditorExportRequest,
   StartExportRequest,
   StorageCleanupPreview,
@@ -649,7 +652,6 @@ export const api = {
           updatedAt: found.updatedAt,
           segments,
           audioLayers,
-          overlays: Array.isArray(found.data.overlays) ? found.data.overlays : [],
           exportOptions: found.data.exportOptions,
         },
         missingSegments,
@@ -994,28 +996,64 @@ export const api = {
     return invoke<ProbedAudioFile>("probe_audio_file", { filePath });
   },
 
-  async scanClipKills(params: {
-    clipId: string;
-    filePath: string;
-    game: "valorant" | "cs2";
-    startSec?: number;
-    endSec?: number;
-  }): Promise<{ jobId: string; events: DetectedKillEvent[] }> {
+  async listSpaceSaverCandidates(minSizeMb?: number): Promise<SpaceSaverCandidate[]> {
     if (!isTauriRuntime()) {
-      return { jobId: makeId("killscan"), events: [] };
+      return [];
     }
-    return invoke<{ jobId: string; events: DetectedKillEvent[] }>("scan_clip_kills", {
-      clipId: params.clipId,
-      filePath: params.filePath,
-      game: params.game,
-      startSec: params.startSec ?? null,
-      endSec: params.endSec ?? null,
+    return invoke<SpaceSaverCandidate[]>("list_space_saver_candidates", {
+      minSizeMb: minSizeMb ?? null,
     });
   },
 
-  async cancelKillScan(jobId: string): Promise<void> {
-    if (!isTauriRuntime()) return;
-    await invoke<void>("cancel_kill_scan", { jobId });
+  async recycleClips(clipIds: string[]): Promise<{ removedCount: number; freedBytes: number }> {
+    if (!isTauriRuntime()) {
+      return { removedCount: clipIds.length, freedBytes: 0 };
+    }
+    return invoke<{ removedCount: number; freedBytes: number }>("recycle_clips", { clipIds });
+  },
+
+  async batchCompressClips(params: {
+    clipIds: string[];
+    targetCrf?: number;
+  }): Promise<BatchCompressResult> {
+    if (!isTauriRuntime()) {
+      return {
+        jobId: makeId("compress"),
+        compressedCount: 0,
+        skippedCount: 0,
+        failedCount: 0,
+        freedBytes: 0,
+        errors: [],
+      };
+    }
+    return invoke<BatchCompressResult>("batch_compress_clips", {
+      clipIds: params.clipIds,
+      targetCrf: params.targetCrf ?? null,
+    });
+  },
+
+  async exportClipAnimated(params: {
+    clipId: string;
+    startSec?: number | null;
+    endSec?: number | null;
+    format: "gif" | "webp";
+    fps: number;
+    maxWidth: number;
+  }): Promise<ExportAnimatedResult> {
+    if (!isTauriRuntime()) {
+      return {
+        outputPath: `Glint_Loop.${params.format}`,
+        sizeBytes: 0,
+      };
+    }
+    return invoke<ExportAnimatedResult>("export_clip_animated", {
+      clipId: params.clipId,
+      startSec: params.startSec ?? null,
+      endSec: params.endSec ?? null,
+      format: params.format,
+      fps: params.fps,
+      maxWidth: params.maxWidth,
+    });
   },
 };
 
@@ -1028,6 +1066,7 @@ export interface AppEventHandlers {
   onExportFailed?: (payload: ExportFailedPayload) => void;
   onBatchExportProgress?: (payload: BatchExportProgressPayload) => void;
   onBatchExportCompleted?: (payload: BatchExportCompletedPayload) => void;
+  onSpaceSaverCompressProgress?: (payload: SpaceSaverCompressProgressEvent) => void;
 }
 
 export async function subscribeAppEvents(handlers: AppEventHandlers): Promise<() => void> {
@@ -1082,6 +1121,13 @@ export async function subscribeAppEvents(handlers: AppEventHandlers): Promise<()
     unlisteners.push(
       await listen<BatchExportCompletedPayload>("batch_export_completed", (e) =>
         handlers.onBatchExportCompleted?.(e.payload)
+      )
+    );
+  }
+  if (handlers.onSpaceSaverCompressProgress) {
+    unlisteners.push(
+      await listen<SpaceSaverCompressProgressEvent>("space-saver:compress-progress", (e) =>
+        handlers.onSpaceSaverCompressProgress?.(e.payload)
       )
     );
   }

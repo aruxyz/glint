@@ -10,6 +10,7 @@ import { PlayerView } from "./components/PlayerView";
 import { SettingsView, type SettingsTab } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { SmartCollectionModal } from "./components/library/SmartCollectionModal";
+import { SpaceSaverModal } from "./components/library/SpaceSaverModal";
 import { Titlebar } from "./components/Titlebar";
 import { useAppModals } from "./hooks/useAppModals";
 import { useClipActions } from "./hooks/useClipActions";
@@ -36,6 +37,7 @@ export default function App() {
     target?: import("./lib/types").CollectionSummary | null;
   }>({ open: false, target: null });
   const [smartCollectionBusy, setSmartCollectionBusy] = useState(false);
+  const [spaceSaverOpen, setSpaceSaverOpen] = useState(false);
 
   const [isCompactViewport, setIsCompactViewport] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < 1160 : false
@@ -450,6 +452,7 @@ export default function App() {
               setSettingsTab("storage");
               setSettingsOpen(true);
             }}
+            onOpenSpaceSaver={() => setSpaceSaverOpen(true)}
             onOpenAsRealFolder={exports.handleOpenAsRealFolder}
             onMergeCollection={actions.handleOpenMergeCollection}
             onRenameCollection={(col) =>
@@ -464,8 +467,6 @@ export default function App() {
               segments={editor.editorSegments}
               audioLayers={editor.audioLayers}
               selectedAudioLayerId={editor.selectedAudioLayerId}
-              overlays={editor.overlays}
-              selectedOverlayId={editor.selectedOverlayId}
               exportOptions={editor.exportOptions}
               activeProjectId={editor.activeProjectId}
               activeProjectName={editor.activeProjectName}
@@ -499,12 +500,6 @@ export default function App() {
               onAddAudioLayer={editor.addAudioLayer}
               onUpdateAudioLayer={editor.updateAudioLayer}
               onRemoveAudioLayer={editor.removeAudioLayer}
-              onSelectOverlay={editor.selectOverlay}
-              onAddOverlay={editor.addOverlay}
-              onAddOverlays={editor.addOverlays}
-              onUpdateOverlay={editor.updateOverlay}
-              onRemoveOverlay={editor.removeOverlay}
-              onDuplicateOverlay={editor.duplicateOverlay}
               onAddClipsFromLibrary={editor.addClipsFromLibrary}
               onUpdateSegment={editor.updateSegment}
               onUpdateSegments={editor.updateSegments}
@@ -831,6 +826,17 @@ export default function App() {
         error={updater.error}
         onUpdateNow={() => void updater.installUpdate()}
         onLater={updater.dismissUpdate}
+      />
+
+      <SpaceSaverModal
+        open={spaceSaverOpen}
+        streamerBaseUrl={bootstrap?.streamerBaseUrl ?? ""}
+        streamerToken={bootstrap?.streamerToken ?? ""}
+        onClose={() => setSpaceSaverOpen(false)}
+        onLibraryChanged={async () => {
+          await refreshMetadata();
+          await loadClips();
+        }}
       />
     </div>
   );

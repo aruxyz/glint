@@ -7,7 +7,6 @@ import type {
   EditorAudioLayer,
   EditorExportPreset,
   EditorFraming,
-  EditorOverlayItem,
   EditorSegment,
   EditorSpeed,
   EditorTransition,
@@ -23,7 +22,6 @@ export const EDITOR_MIN_ACTIVE_BODY_SEC = 0.20;
 export const EDITOR_MIN_SEGMENT_FOR_CROSSFADE = 0.8;
 export const EDITOR_MIN_TRIM_SEC = 0.25;
 export const EDITOR_MIN_AUDIO_TRIM_SEC = 0.25;
-export const EDITOR_MIN_OVERLAY_DURATION_SEC = 0.25;
 
 export const DEFAULT_FACECAM_LAYOUT: FacecamLayoutConfig = {
   mode: "none",
@@ -55,13 +53,6 @@ export const COLOR_GRADE_PRESETS: ColorGradePresetDef[] = [
   { id: "cool_matte", label: "Cool Matte", swatch: "linear-gradient(135deg, #64748B, #334155)" },
   { id: "high_contrast", label: "High Contrast", swatch: "linear-gradient(135deg, #0F172A, #475569)" },
 ];
-
-export function makeEditorOverlayId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `ov-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-}
 
 export function normalizeFacecamLayout(raw?: Partial<FacecamLayoutConfig> | null): FacecamLayoutConfig {
   const mode = raw?.mode === "split" || raw?.mode === "circle" ? raw.mode : "none";
@@ -100,51 +91,6 @@ export function normalizeColorGrade(raw?: Partial<ColorGradeConfig> | null): Col
       ? Math.max(0, Math.min(1, raw.intensity))
       : 1;
   return { presetId, intensity };
-}
-
-export function normalizeEditorOverlay(item: EditorOverlayItem): EditorOverlayItem {
-  const startSec = Math.max(0, Number.isFinite(item.startSec) ? item.startSec : 0);
-  const durationSec = Math.max(
-    EDITOR_MIN_OVERLAY_DURATION_SEC,
-    Number.isFinite(item.durationSec) ? item.durationSec : 3
-  );
-  const x = Math.max(0, Math.min(1, Number.isFinite(item.x) ? item.x : 0.5));
-  const y = Math.max(0, Math.min(1, Number.isFinite(item.y) ? item.y : 0.5));
-  const scale = Math.max(0.25, Math.min(3, Number.isFinite(item.scale) ? item.scale : 1));
-  const opacity = Math.max(0, Math.min(1, Number.isFinite(item.opacity) ? item.opacity : 1));
-  const zIndex = Math.max(0, Math.round(Number.isFinite(item.zIndex) ? item.zIndex : 0));
-  return {
-    ...item,
-    startSec,
-    durationSec,
-    x,
-    y,
-    scale,
-    opacity,
-    zIndex,
-  };
-}
-
-export function createDefaultTextOverlay(startSec: number, zIndex = 0): EditorOverlayItem {
-  return {
-    id: makeEditorOverlayId(),
-    kind: "text",
-    startSec: Math.max(0, startSec),
-    durationSec: 3,
-    zIndex,
-    x: 0.5,
-    y: 0.18,
-    scale: 1,
-    opacity: 1,
-    payload: {
-      text: "NICE SHOT",
-      fontSize: 36,
-      color: "#FFFFFF",
-      bgColor: "rgba(15, 23, 42, 0.72)",
-      align: "center",
-      bold: true,
-    },
-  };
 }
 
 export function roundTransitionDuration(value: number, fine = false): number {

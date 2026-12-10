@@ -10,7 +10,10 @@ use super::{
 };
 use crate::db::repo::search::sync_clip_fts_tx;
 use crate::error::{AppError, AppResult};
-use crate::models::{AudioTrack, ClipDetail, LibraryStats, StorageCleanupPreview};
+use crate::models::{
+    AudioTrack, ClipDetail, EditorProjectPayload, LibraryStats, SpaceSaverCandidate,
+    StorageCleanupPreview,
+};
 
 impl Db {
     pub fn get_clip_mtime_by_path(&self, file_path: &str) -> AppResult<Option<(String, i64, bool)>> {
@@ -652,4 +655,194 @@ fn get_clip_detail_inner(
         audio_tracks,
         collection_ids,
     })
+}
+
+impl Db {
+    pub fn list_space_saver_candidates(
+        &self,
+        min_size_mb: u64,
+        streamer_base_url: &str,
+        token: &str,
+    ) -> AppResult<Vec<SpaceSaverCandidate>> {
+        let min_bytes = (min_size_mb as i64).saturating_mul(1024 * 1024);
+        let conn = self.lock()?;
+
+        let mut proj_stmt = conn.prepare("SELECT data_json FROM editor_projects")?;
+        let proj_rows = proj_stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut referenced_ids = HashSet::new();
+        for raw_json in proj_rows {
+            if let Ok(payload) = serde_json::from_str::<EditorProjectPayload>(&raw_json) {
+                for seg in payload.segments {
+                    referenced_ids.insert(seg.clip_id);
+                }
+            }
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT c.id, c.file_path, c.file_name, c.file_size_bytes, c.source_type,
+                    c.game_id, COALESCE(g.display_name, 'Uncategorized') AS game_name,
+                    c.recorded_at, c.duration_sec, c.width, c.height, c.fps,
+                    c.video_codec, c.audio_track_count, c.is_favorite, c.is_pinned,
+                    c.title, c.is_missing
+             FROM clips c
+             LEFT JOIN games g ON g.id = c.game_id
+             WHERE c.is_missing = 0 AND c.file_size_bytes >= ?1
+             ORDER BY c.file_size_bytes DESC, c.recorded_at ASC",
+        )?;
+        let raw_clips = stmt
+            .query_map([min_bytes], |row| {
+                map_clip_summary_row(row, streamer_base_url, token)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let clips = enrich_clip_summaries(&conn, raw_clips)?;
+
+        Ok(clips
+            .into_iter()
+            .map(|clip| {
+                let is_in_project = referenced_ids.contains(&clip.id);
+                let is_protected = clip.is_favorite || clip.is_pinned || is_in_project;
+                let estimated_savings_bytes = ((clip.file_size_bytes as f64) * 0.55).round() as i64;
+                SpaceSaverCandidate {
+                    clip,
+                    is_in_project,
+                    is_protected,
+                    estimated_savings_bytes,
+                }
+            })
+            .collect())
+    }
+
+    pub fn update_clip_file_size_bytes(&self, clip_id: &str, new_size_bytes: i64) -> AppResult<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE clips SET file_size_bytes = ?1 WHERE id = ?2",
+            params![new_size_bytes.max(0), clip_id],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{
+        EditorExportOptions, EditorProjectPayload, EditorProjectSegmentData,
+        SaveEditorProjectRequest, SourceType,
+    };
+
+    #[test]
+    fn space_saver_candidates_orders_by_size_and_marks_protected_clips() {
+        let db = Db::open_in_memory().expect("open in-memory db");
+        let (small_id, _) = db
+            .upsert_scanned_clip(ScannedClipInsert {
+                file_path: r"C:\Clips\small.mp4".to_string(),
+                file_name: "small.mp4".to_string(),
+                file_size_bytes: 50 * 1024 * 1024,
+                file_mtime: 1_760_000_000,
+                source_type: SourceType::Nvidia,
+                game_id: None,
+                recorded_at: "2026-12-01T00:00:00Z".to_string(),
+                duration_sec: 15.0,
+                width: 1920,
+                height: 1080,
+                fps: 60.0,
+                video_codec: "h264".to_string(),
+                audio_tracks: Vec::new(),
+                thumb_path: None,
+            })
+            .expect("insert small");
+        let (proj_id, _) = db
+            .upsert_scanned_clip(ScannedClipInsert {
+                file_path: r"C:\Clips\in_project.mp4".to_string(),
+                file_name: "in_project.mp4".to_string(),
+                file_size_bytes: 200 * 1024 * 1024,
+                file_mtime: 1_760_000_001,
+                source_type: SourceType::Nvidia,
+                game_id: None,
+                recorded_at: "2026-12-02T00:00:00Z".to_string(),
+                duration_sec: 40.0,
+                width: 1920,
+                height: 1080,
+                fps: 60.0,
+                video_codec: "h264".to_string(),
+                audio_tracks: Vec::new(),
+                thumb_path: None,
+            })
+            .expect("insert proj");
+        let (raw_id, _) = db
+            .upsert_scanned_clip(ScannedClipInsert {
+                file_path: r"C:\Clips\huge_raw.mp4".to_string(),
+                file_name: "huge_raw.mp4".to_string(),
+                file_size_bytes: 500 * 1024 * 1024,
+                file_mtime: 1_760_000_002,
+                source_type: SourceType::Obs,
+                game_id: None,
+                recorded_at: "2026-12-03T00:00:00Z".to_string(),
+                duration_sec: 90.0,
+                width: 1920,
+                height: 1080,
+                fps: 60.0,
+                video_codec: "h264".to_string(),
+                audio_tracks: Vec::new(),
+                thumb_path: None,
+            })
+            .expect("insert raw");
+
+        let _ = small_id;
+        db.save_editor_project(&SaveEditorProjectRequest {
+            id: None,
+            name: "My Edit".to_string(),
+            segment_count: 1,
+            total_duration_sec: 10.0,
+            data: EditorProjectPayload {
+                version: 3,
+                segments: vec![EditorProjectSegmentData {
+                    id: "seg-1".to_string(),
+                    clip_id: proj_id.clone(),
+                    start_sec: 0.0,
+                    end_sec: 10.0,
+                    speed: 1.0,
+                    audio_mix: Vec::new(),
+                    master_volume: 100.0,
+                    master_muted: false,
+                    transition_in: "cut".to_string(),
+                    transition_in_duration_sec: None,
+                    transition_out: "cut".to_string(),
+                    transition_out_duration_sec: 0.0,
+                    vibrance: 0.0,
+                    saturation: 100.0,
+                    framing: "fit".to_string(),
+                    clip_snapshot: None,
+                }],
+                audio_layers: Vec::new(),
+                export_options: EditorExportOptions {
+                    preset: "original".to_string(),
+                    vertical916: false,
+                    vertical_style: "none".to_string(),
+                    facecam_layout: None,
+                    color_grade: None,
+                    normalize_audio: false,
+                    copy_to_clipboard: false,
+                    add_to_library: false,
+                    output_name: "edit".to_string(),
+                },
+            },
+        })
+        .expect("save editor project");
+
+        let candidates = db
+            .list_space_saver_candidates(100, "http://127.0.0.1:43210", "tok")
+            .expect("list candidates");
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].clip.id, raw_id);
+        assert!(!candidates[0].is_in_project);
+        assert!(!candidates[0].is_protected);
+        assert!(candidates[0].estimated_savings_bytes > 0);
+
+        assert_eq!(candidates[1].clip.id, proj_id);
+        assert!(candidates[1].is_in_project);
+        assert!(candidates[1].is_protected);
+    }
 }

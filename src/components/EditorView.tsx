@@ -19,17 +19,14 @@ import { api } from "../lib/api";
 import {
   canEnableCrossfade,
   computeTimelineLayout,
-  createDefaultTextOverlay,
   getSplitTargetAtPlayhead,
   mapTimelineTimeToSegment,
   MIN_TRANSITION_SEC,
 } from "../lib/editor";
-import { rasterizeOverlaysForExport } from "../utils/overlayRasterizer";
 import type {
   ClipSummary,
   EditorAudioLayer,
   EditorExportOptions,
-  EditorOverlayItem,
   EditorProjectDetail,
   EditorProjectSummary,
   EditorSegment,
@@ -47,8 +44,6 @@ interface EditorViewProps {
   segments: EditorSegment[];
   audioLayers: EditorAudioLayer[];
   selectedAudioLayerId: string | null;
-  overlays: EditorOverlayItem[];
-  selectedOverlayId: string | null;
   exportOptions: EditorExportOptions;
   activeProjectId: string | null;
   activeProjectName: string | null;
@@ -92,16 +87,6 @@ interface EditorViewProps {
     options?: { recordHistory?: boolean }
   ) => void;
   onRemoveAudioLayer: (layerId: string) => void;
-  onSelectOverlay: (overlayId: string | null) => void;
-  onAddOverlay: (item: EditorOverlayItem) => EditorOverlayItem;
-  onAddOverlays: (items: EditorOverlayItem[]) => void;
-  onUpdateOverlay: (
-    overlayId: string,
-    patch: Partial<EditorOverlayItem>,
-    options?: { recordHistory?: boolean }
-  ) => void;
-  onRemoveOverlay: (overlayId: string) => void;
-  onDuplicateOverlay: (overlayId: string) => EditorOverlayItem | null;
   onAddClipsFromLibrary: (clips: ClipSummary[]) => void;
   onUpdateSegment: (
     segmentId: string,
@@ -182,14 +167,6 @@ export function EditorView({
   onRequestConfirmClear,
   onRequestConfirmRemoveSelected,
   onStartEditorExport,
-  overlays,
-  selectedOverlayId,
-  onSelectOverlay,
-  onAddOverlay,
-  onAddOverlays,
-  onUpdateOverlay,
-  onRemoveOverlay,
-  onDuplicateOverlay,
 }: EditorViewProps) {
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth : 1280
@@ -820,7 +797,6 @@ export function EditorView({
     if (segments.length === 0 || exporting) return;
     setExporting(true);
     try {
-      const rasterizedOverlays = await rasterizeOverlaysForExport(overlays);
       await onStartEditorExport({
         segments: segments.map((seg, idx) => {
           const item = layout.items[idx];
@@ -871,8 +847,6 @@ export function EditorView({
         verticalStyle: exportOptions.vertical916 ? exportOptions.verticalStyle : "none",
         verticalMode: exportOptions.vertical916 ? exportOptions.verticalStyle : "none",
         facecamLayout: exportOptions.vertical916 ? exportOptions.facecamLayout : undefined,
-        overlays,
-        rasterizedOverlays,
         colorGrade: exportOptions.colorGrade,
         normalizeAudio: exportOptions.normalizeAudio,
         copyToClipboard: exportOptions.copyToClipboard,
@@ -926,7 +900,6 @@ export function EditorView({
             segments={segments}
             audioLayers={audioLayers}
             playheadSec={playheadSec}
-            totalDurationSec={layout.totalDurationSec}
             activeIndex={activeIndex}
             activeSegment={activeSegment}
             outgoingSegment={outgoingItem?.segment ?? null}
@@ -940,10 +913,6 @@ export function EditorView({
             pulseIcon={pulseIcon}
             showVerticalGuide={activeTab === "export" && exportOptions.vertical916}
             exportOptions={exportOptions}
-            overlays={overlays}
-            selectedOverlayId={selectedOverlayId}
-            onSelectOverlay={onSelectOverlay}
-            onUpdateOverlay={onUpdateOverlay}
             onUpdateFacecamLayout={(patch) =>
               onChangeExportOptions({
                 facecamLayout: {
@@ -961,8 +930,6 @@ export function EditorView({
                 },
               })
             }
-            onBeginHistoryTransaction={onBeginHistoryTransaction}
-            onCommitHistoryTransaction={onCommitHistoryTransaction}
             onTogglePlay={togglePlay}
             onOpenClipPicker={() => setPickerOpen(true)}
           />
@@ -1034,15 +1001,6 @@ export function EditorView({
           onCommitTrimTransaction={onCommitHistoryTransaction}
           onReorderSegment={onReorderSegment}
           onToggleTransition={handleToggleTransition}
-          overlays={overlays}
-          selectedOverlayId={selectedOverlayId}
-          onAddTextOverlay={() =>
-            onAddOverlay(createDefaultTextOverlay(playheadSec, overlays.length))
-          }
-          onSelectOverlay={onSelectOverlay}
-          onUpdateOverlay={onUpdateOverlay}
-          onRemoveOverlay={onRemoveOverlay}
-          onDuplicateOverlay={onDuplicateOverlay}
         />
       </div>
 
@@ -1056,7 +1014,6 @@ export function EditorView({
         primarySelectedSegment={primarySelectedSegment}
         selectedIndex={selectedIndex}
         localClipTimeSec={selectedLocalClipTimeSec}
-        playheadSec={playheadSec}
         totalDurationSec={layout.totalDurationSec}
         streamerBaseUrl={streamerBaseUrl}
         streamerToken={streamerToken}
@@ -1065,13 +1022,6 @@ export function EditorView({
         exportOptions={exportOptions}
         exporting={exporting}
         encoderInfo={encoderInfo}
-        overlays={overlays}
-        selectedOverlayId={selectedOverlayId}
-        onSelectOverlay={onSelectOverlay}
-        onAddOverlays={onAddOverlays}
-        onUpdateOverlay={onUpdateOverlay}
-        onRemoveOverlay={onRemoveOverlay}
-        onDuplicateOverlay={onDuplicateOverlay}
         onSelectSegment={handleSelectSegmentFromPanel}
         onSelectAllSegments={onSelectAllSegments}
         onClearSegmentSelection={onClearSegmentSelection}

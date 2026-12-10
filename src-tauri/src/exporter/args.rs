@@ -969,6 +969,96 @@ pub fn build_color_grade_filters(config: &ColorGradeConfig) -> Vec<String> {
     }
 }
 
+pub fn build_animated_export_args(
+    input_path: &Path,
+    output_path: &Path,
+    start_sec: Option<f64>,
+    end_sec: Option<f64>,
+    format: &str,
+    fps: u32,
+    max_width: u32,
+) -> Result<Vec<String>, String> {
+    let normalized_fmt = format.trim().to_ascii_lowercase();
+    if normalized_fmt != "gif" && normalized_fmt != "webp" {
+        return Err(format!(
+            "Unsupported animated format '{format}'. Expected 'gif' or 'webp'."
+        ));
+    }
+    let safe_fps = fps.clamp(1, 30);
+    let safe_width = max_width.clamp(160, 1920);
+    let mut args = vec!["-y".to_string()];
+
+    let start = start_sec.filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0);
+    if start > 0.0 {
+        args.extend(["-ss".to_string(), format!("{start:.3}")]);
+    }
+    if let Some(end) = end_sec.filter(|v| v.is_finite() && *v > start) {
+        args.extend(["-t".to_string(), format!("{:.3}", end - start)]);
+    }
+
+    args.extend([
+        "-i".to_string(),
+        input_path.to_string_lossy().to_string(),
+    ]);
+
+    if normalized_fmt == "gif" {
+        args.extend([
+            "-filter_complex".to_string(),
+            format!(
+                "fps={safe_fps},scale={safe_width}:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5"
+            ),
+            "-loop".to_string(),
+            "0".to_string(),
+        ]);
+    } else {
+        args.extend([
+            "-c:v".to_string(),
+            "libwebp".to_string(),
+            "-loop".to_string(),
+            "0".to_string(),
+            "-preset".to_string(),
+            "default".to_string(),
+            "-quality".to_string(),
+            "80".to_string(),
+            "-vf".to_string(),
+            format!("fps={safe_fps},scale={safe_width}:-1:flags=lanczos"),
+            "-an".to_string(),
+        ]);
+    }
+
+    args.push(output_path.to_string_lossy().to_string());
+    Ok(args)
+}
+
+pub fn build_compress_clip_args(
+    input_path: &Path,
+    output_path: &Path,
+    encoder: &str,
+    crf: u8,
+) -> Vec<String> {
+    let safe_crf = crf.clamp(16, 35);
+    let mut args = vec![
+        "-y".to_string(),
+        "-i".to_string(),
+        input_path.to_string_lossy().to_string(),
+        "-map".to_string(),
+        "0:v:0".to_string(),
+        "-map".to_string(),
+        "0:a?".to_string(),
+    ];
+    append_hq_video_encoder_args(&mut args, encoder, safe_crf, safe_crf);
+    args.extend([
+        "-c:a".to_string(),
+        "aac".to_string(),
+        "-b:a".to_string(),
+        "128k".to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        output_path.to_string_lossy().to_string(),
+    ]);
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1416,5 +1506,60 @@ mod tests {
         assert!(webm_args.windows(2).any(|w| w == ["-c:a", "libopus"]));
         assert!(webm_args.windows(2).any(|w| w == ["-r", "30"]));
         assert!(!webm_args.iter().any(|a| a == "+faststart"));
+    }
+
+    #[test]
+    fn builds_gif_and_webp_animated_export_args() {
+        let gif_args = build_animated_export_args(
+            Path::new(r"C:\src.mp4"),
+            Path::new(r"C:\out.gif"),
+            Some(2.0),
+            Some(7.5),
+            "gif",
+            15,
+            640,
+        )
+        .expect("gif args");
+        assert!(gif_args.windows(2).any(|w| w == ["-ss", "2.000"]));
+        assert!(gif_args.windows(2).any(|w| w == ["-t", "5.500"]));
+        assert!(gif_args.iter().any(|a| a.contains("palettegen=stats_mode=diff")));
+        assert!(gif_args.iter().any(|a| a.contains("paletteuse=dither=bayer:bayer_scale=5")));
+
+        let webp_args = build_animated_export_args(
+            Path::new(r"C:\src.mp4"),
+            Path::new(r"C:\out.webp"),
+            None,
+            None,
+            "webp",
+            20,
+            720,
+        )
+        .expect("webp args");
+        assert!(webp_args.windows(2).any(|w| w == ["-c:v", "libwebp"]));
+        assert!(webp_args.windows(2).any(|w| w == ["-quality", "80"]));
+        assert!(webp_args
+            .windows(2)
+            .any(|w| w == ["-vf", "fps=20,scale=720:-1:flags=lanczos"]));
+    }
+
+    #[test]
+    fn builds_compress_clip_args_for_hw_and_x264() {
+        let nvenc = build_compress_clip_args(
+            Path::new(r"C:\raw.mp4"),
+            Path::new(r"C:\tmp.mp4"),
+            "h264_nvenc",
+            24,
+        );
+        assert!(nvenc.windows(2).any(|w| w == ["-c:v", "h264_nvenc"]));
+        assert!(nvenc.windows(2).any(|w| w == ["-cq", "24"]));
+
+        let x264 = build_compress_clip_args(
+            Path::new(r"C:\raw.mp4"),
+            Path::new(r"C:\tmp.mp4"),
+            "libx264",
+            26,
+        );
+        assert!(x264.windows(2).any(|w| w == ["-c:v", "libx264"]));
+        assert!(x264.windows(2).any(|w| w == ["-crf", "26"]));
     }
 }
