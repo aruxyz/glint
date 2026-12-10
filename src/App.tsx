@@ -9,6 +9,7 @@ import { OnboardingView } from "./components/OnboardingView";
 import { PlayerView } from "./components/PlayerView";
 import { SettingsView, type SettingsTab } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
+import { SmartCollectionModal } from "./components/library/SmartCollectionModal";
 import { Titlebar } from "./components/Titlebar";
 import { useAppModals } from "./hooks/useAppModals";
 import { useClipActions } from "./hooks/useClipActions";
@@ -30,6 +31,11 @@ import type {
 export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("folders");
+  const [smartCollectionModal, setSmartCollectionModal] = useState<{
+    open: boolean;
+    target?: import("./lib/types").CollectionSummary | null;
+  }>({ open: false, target: null });
+  const [smartCollectionBusy, setSmartCollectionBusy] = useState(false);
 
   const [isCompactViewport, setIsCompactViewport] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth < 1160 : false
@@ -434,6 +440,12 @@ export default function App() {
             onCreateCollection={() =>
               modals.setCollectionModal({ open: true, mode: "create" })
             }
+            onCreateSmartCollection={() =>
+              setSmartCollectionModal({ open: true, target: null })
+            }
+            onEditSmartCollection={(col) =>
+              setSmartCollectionModal({ open: true, target: col })
+            }
             onOpenStorageSettings={() => {
               setSettingsTab("storage");
               setSettingsOpen(true);
@@ -452,6 +464,8 @@ export default function App() {
               segments={editor.editorSegments}
               audioLayers={editor.audioLayers}
               selectedAudioLayerId={editor.selectedAudioLayerId}
+              overlays={editor.overlays}
+              selectedOverlayId={editor.selectedOverlayId}
               exportOptions={editor.exportOptions}
               activeProjectId={editor.activeProjectId}
               activeProjectName={editor.activeProjectName}
@@ -485,6 +499,12 @@ export default function App() {
               onAddAudioLayer={editor.addAudioLayer}
               onUpdateAudioLayer={editor.updateAudioLayer}
               onRemoveAudioLayer={editor.removeAudioLayer}
+              onSelectOverlay={editor.selectOverlay}
+              onAddOverlay={editor.addOverlay}
+              onAddOverlays={editor.addOverlays}
+              onUpdateOverlay={editor.updateOverlay}
+              onRemoveOverlay={editor.removeOverlay}
+              onDuplicateOverlay={editor.duplicateOverlay}
               onAddClipsFromLibrary={editor.addClipsFromLibrary}
               onUpdateSegment={editor.updateSegment}
               onUpdateSegments={editor.updateSegments}
@@ -745,6 +765,38 @@ export default function App() {
         onShowInFolder={exports.handleShowInFolder}
         onRetryExport25Mb={exports.handleRetryExport25Mb}
         onOpenEditor={enterEditorMode}
+      />
+
+      <SmartCollectionModal
+        open={smartCollectionModal.open}
+        target={smartCollectionModal.target}
+        clips={clips}
+        busy={smartCollectionBusy}
+        onClose={() => setSmartCollectionModal({ open: false, target: null })}
+        onSave={async (name, rules) => {
+          setSmartCollectionBusy(true);
+          try {
+            if (smartCollectionModal.target) {
+              await api.updateCollection({
+                id: smartCollectionModal.target.id,
+                name,
+                smartRules: rules,
+              });
+              await refreshMetadata();
+            } else {
+              const created = await api.createCollection({
+                name,
+                kind: "smart",
+                smartRules: rules,
+              });
+              await refreshMetadata();
+              setDestination({ kind: "collection", collectionId: created.id });
+            }
+            setSmartCollectionModal({ open: false, target: null });
+          } finally {
+            setSmartCollectionBusy(false);
+          }
+        }}
       />
 
       <BatchExportModal

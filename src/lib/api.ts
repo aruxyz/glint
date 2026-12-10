@@ -16,6 +16,7 @@ import type {
   CollectionSummary,
   CustomExportPreset,
   CustomPresetInput,
+  DetectedKillEvent,
   DetectedRecorder,
   DetectNvidiaResult,
   EditorProjectPayload,
@@ -40,6 +41,7 @@ import type {
   SaveTrimmedClipRequest,
   ScanProgressPayload,
   SetClipThumbnailResult,
+  SmartRules,
   SourceType,
   StartEditorExportRequest,
   StartExportRequest,
@@ -453,6 +455,7 @@ export const api = {
     kind: CollectionKind;
     icon?: string | null;
     color?: string | null;
+    smartRules?: SmartRules | null;
   }): Promise<CollectionSummary> {
     if (!isTauriRuntime()) {
       const now = new Date().toISOString();
@@ -462,7 +465,7 @@ export const api = {
         kind: params.kind,
         icon: params.icon ?? null,
         color: params.color ?? null,
-        smartRules: null,
+        smartRules: params.smartRules ?? null,
         clipCount: 0,
         totalSizeBytes: 0,
         sortOrder: browserState.collections.length,
@@ -477,7 +480,7 @@ export const api = {
       kind: params.kind,
       icon: params.icon ?? null,
       color: params.color ?? null,
-      smartRules: null,
+      smartRules: params.smartRules ?? null,
     });
   },
 
@@ -486,11 +489,13 @@ export const api = {
     name?: string | null;
     icon?: string | null;
     color?: string | null;
+    smartRules?: SmartRules | null;
   }): Promise<CollectionSummary> {
     if (!isTauriRuntime()) {
       const existing = browserState.collections.find((c) => c.id === params.id);
       if (!existing) throw new Error("Collection not found");
       if (params.name !== undefined && params.name !== null) existing.name = params.name;
+      if (params.smartRules !== undefined) existing.smartRules = params.smartRules;
       existing.updatedAt = new Date().toISOString();
       return { ...existing };
     }
@@ -499,7 +504,7 @@ export const api = {
       name: params.name ?? null,
       icon: params.icon ?? null,
       color: params.color ?? null,
-      smartRules: null,
+      smartRules: params.smartRules ?? null,
     });
   },
 
@@ -644,6 +649,7 @@ export const api = {
           updatedAt: found.updatedAt,
           segments,
           audioLayers,
+          overlays: Array.isArray(found.data.overlays) ? found.data.overlays : [],
           exportOptions: found.data.exportOptions,
         },
         missingSegments,
@@ -986,6 +992,30 @@ export const api = {
       };
     }
     return invoke<ProbedAudioFile>("probe_audio_file", { filePath });
+  },
+
+  async scanClipKills(params: {
+    clipId: string;
+    filePath: string;
+    game: "valorant" | "cs2";
+    startSec?: number;
+    endSec?: number;
+  }): Promise<{ jobId: string; events: DetectedKillEvent[] }> {
+    if (!isTauriRuntime()) {
+      return { jobId: makeId("killscan"), events: [] };
+    }
+    return invoke<{ jobId: string; events: DetectedKillEvent[] }>("scan_clip_kills", {
+      clipId: params.clipId,
+      filePath: params.filePath,
+      game: params.game,
+      startSec: params.startSec ?? null,
+      endSec: params.endSec ?? null,
+    });
+  },
+
+  async cancelKillScan(jobId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("cancel_kill_scan", { jobId });
   },
 };
 

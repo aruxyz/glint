@@ -7,8 +7,11 @@ import {
 } from "react";
 import {
   ChevronDown,
+  Crosshair,
   Film,
   GripVertical,
+  Layers,
+  Minus,
   Music,
   Pause,
   Play,
@@ -38,6 +41,7 @@ import {
 } from "../../lib/waveform";
 import {
   EDITOR_MIN_AUDIO_TRIM_SEC,
+  EDITOR_MIN_OVERLAY_DURATION_SEC,
   EDITOR_MIN_TRIM_SEC,
   getMaxCrossfadeSec,
   getMaxFadeInSec,
@@ -48,7 +52,7 @@ import {
   type TimelineLayout,
 } from "../../lib/editor";
 import { formatTimecode } from "../../lib/format";
-import type { EditorAudioLayer, EditorSegment } from "../../lib/types";
+import type { EditorAudioLayer, EditorOverlayItem, EditorSegment } from "../../lib/types";
 
 interface EditorTimelineProps {
   layout: TimelineLayout;
@@ -98,6 +102,17 @@ interface EditorTimelineProps {
   onCommitTrimTransaction: () => void;
   onReorderSegment: (fromIndex: number, toIndex: number) => void;
   onToggleTransition?: (segmentId: string) => void;
+  overlays?: EditorOverlayItem[];
+  selectedOverlayId?: string | null;
+  onAddTextOverlay?: () => void;
+  onSelectOverlay?: (overlayId: string | null) => void;
+  onUpdateOverlay?: (
+    overlayId: string,
+    patch: Partial<EditorOverlayItem>,
+    options?: { recordHistory?: boolean }
+  ) => void;
+  onRemoveOverlay?: (overlayId: string) => void;
+  onDuplicateOverlay?: (overlayId: string) => void;
 }
 
 const RULER_INTERVAL_CANDIDATES = [0.5, 1, 2, 5, 10, 15, 30, 60] as const;
@@ -116,9 +131,18 @@ const TIMELINE_LAYER_MENU_ITEMS = [
     label: "Text Overlay",
     subtitle: "Timed captions and titles",
     icon: Type,
-    disabled: true, // TODO: implement text overlay track
+    disabled: false,
   },
 ] as const;
+
+interface OverlayDragState {
+  overlayId: string;
+  mode: "move" | "resize-start" | "resize-end";
+  startX: number;
+  origStartSec: number;
+  origDurationSec: number;
+  frozenPxPerSec: number;
+}
 
 interface TrimDragState {
   segmentId: string;
@@ -221,6 +245,13 @@ export function EditorTimeline({
   onBeginTrimTransaction,
   onCommitTrimTransaction,
   onReorderSegment,
+  overlays = [],
+  selectedOverlayId = null,
+  onAddTextOverlay,
+  onSelectOverlay,
+  onUpdateOverlay,
+  onRemoveOverlay,
+  onDuplicateOverlay,
 }: EditorTimelineProps) {
   const trackContainerRef = useRef<HTMLDivElement>(null);
   const addLayerMenuRef = useRef<HTMLDivElement>(null);
@@ -231,6 +262,7 @@ export function EditorTimeline({
   const [reorderDrag, setReorderDrag] = useState<ReorderDragState | null>(null);
   const [trimDrag, setTrimDrag] = useState<TrimDragState | null>(null);
   const [musicDrag, setMusicDrag] = useState<MusicDragState | null>(null);
+  const [overlayDrag, setOverlayDrag] = useState<OverlayDragState | null>(null);
   const [transitionDrag, setTransitionDrag] = useState<TransitionDragState | null>(null);
   const [rulerScrubbing, setRulerScrubbing] = useState(false);
   const [waveformMap, setWaveformMap] = useState<Record<string, number[]>>({});
@@ -241,6 +273,8 @@ export function EditorTimeline({
   trimDragRef.current = trimDrag;
   const musicDragRef = useRef(musicDrag);
   musicDragRef.current = musicDrag;
+  const overlayDragRef = useRef(overlayDrag);
+  overlayDragRef.current = overlayDrag;
   const transitionDragRef = useRef(transitionDrag);
   transitionDragRef.current = transitionDrag;
 
@@ -288,7 +322,11 @@ export function EditorTimeline({
       );
       return Math.max(max, layer.timelineOffsetSec + activeDur);
     }, 0);
-    const timelineSpanSec = Math.max(videoDurationSec, maxAudioEndSec, 1);
+    const maxOverlayEndSec = overlays.reduce(
+      (max, item) => Math.max(max, item.startSec + item.durationSec),
+      0
+    );
+    const timelineSpanSec = Math.max(videoDurationSec, maxAudioEndSec, maxOverlayEndSec, 1);
     const innerTrackWidth = Math.max(200, trackWidth - gutterWidthPx - 16);
     const contentWidthPx = Math.max(innerTrackWidth, Math.round(innerTrackWidth * zoom));
     const pxPerSec = contentWidthPx / timelineSpanSec;
@@ -298,15 +336,17 @@ export function EditorTimeline({
       contentWidthPx,
       pxPerSec,
     };
-  }, [audioLayers, gutterWidthPx, layout.totalDurationSec, trackWidth, zoom]);
+  }, [audioLayers, gutterWidthPx, layout.totalDurationSec, overlays, trackWidth, zoom]);
 
   const activePxPerSec = trimDrag
     ? trimDrag.frozenPxPerSec
     : musicDrag
       ? musicDrag.frozenPxPerSec
-      : transitionDrag
-        ? transitionDrag.frozenPxPerSec
-        : timelineScale.pxPerSec;
+      : overlayDrag
+        ? overlayDrag.frozenPxPerSec
+        : transitionDrag
+          ? transitionDrag.frozenPxPerSec
+          : timelineScale.pxPerSec;
 
   const videoWaveRequests = useMemo(() => {
     const entries: Array<{ key: string; url: string }> = [];
@@ -482,6 +522,7 @@ export function EditorTimeline({
       trimDragRef.current ||
       reorderDragRef.current?.active ||
       musicDragRef.current ||
+      overlayDragRef.current ||
       transitionDragRef.current ||
       rulerScrubbing
     ) {
@@ -653,6 +694,93 @@ export function EditorTimeline({
     onUpdateAudioLayer,
     playheadSec,
   ]);
+
+  // Overlay block drag & resize lifecycle
+  useEffect(() => {
+    if (!overlayDrag || !onUpdateOverlay) return;
+    const handleMove = (e: PointerEvent) => {
+      const active = overlayDragRef.current;
+      if (!active) return;
+      const deltaSec = (e.clientX - active.startX) / Math.max(1, active.frozenPxPerSec);
+
+      if (active.mode === "move") {
+        let nextStart = Math.max(0, active.origStartSec + deltaSec);
+        const snapThresholdSec = 6 / Math.max(1, active.frozenPxPerSec);
+        const snapTargets = [0, playheadSec, layout.totalDurationSec].filter((t) => t >= 0);
+        for (const target of snapTargets) {
+          if (Math.abs(nextStart - target) <= snapThresholdSec) {
+            nextStart = target;
+            break;
+          }
+        }
+        onUpdateOverlay(
+          active.overlayId,
+          { startSec: nextStart },
+          { recordHistory: false }
+        );
+      } else if (active.mode === "resize-start") {
+        const origEnd = active.origStartSec + active.origDurationSec;
+        const maxStart = origEnd - EDITOR_MIN_OVERLAY_DURATION_SEC;
+        const nextStart = Math.max(0, Math.min(maxStart, active.origStartSec + deltaSec));
+        const nextDur = Math.max(EDITOR_MIN_OVERLAY_DURATION_SEC, origEnd - nextStart);
+        onUpdateOverlay(
+          active.overlayId,
+          { startSec: nextStart, durationSec: nextDur },
+          { recordHistory: false }
+        );
+      } else {
+        const nextDur = Math.max(
+          EDITOR_MIN_OVERLAY_DURATION_SEC,
+          active.origDurationSec + deltaSec
+        );
+        onUpdateOverlay(
+          active.overlayId,
+          { durationSec: nextDur },
+          { recordHistory: false }
+        );
+      }
+    };
+    const handleUp = () => {
+      setOverlayDrag(null);
+      onCommitTrimTransaction();
+    };
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleUp);
+    return () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleUp);
+    };
+  }, [
+    Boolean(overlayDrag),
+    layout.totalDurationSec,
+    onCommitTrimTransaction,
+    onUpdateOverlay,
+    playheadSec,
+  ]);
+
+  // Ctrl+D duplicate for selected overlay
+  useEffect(() => {
+    if (!selectedOverlayId || !onDuplicateOverlay) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        onDuplicateOverlay(selectedOverlayId);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onDuplicateOverlay, selectedOverlayId]);
 
   // Transition handle drag lifecycle (0ms, frozenPxPerSec)
   useEffect(() => {
@@ -841,6 +969,29 @@ export function EditorTimeline({
       startX: e.clientX,
       deltaX: 0,
       active: false,
+    });
+  };
+
+  const handleOverlayPointerDown = (
+    e: ReactPointerEvent<HTMLDivElement>,
+    item: EditorOverlayItem,
+    mode: OverlayDragState["mode"]
+  ) => {
+    if (e.button !== 0) return;
+    const targetEl = e.target as HTMLElement;
+    if (mode === "move" && (targetEl.closest("button") || targetEl.closest("[data-overlay-edge]"))) {
+      return;
+    }
+    e.stopPropagation();
+    onSelectOverlay?.(item.id);
+    onBeginTrimTransaction();
+    setOverlayDrag({
+      overlayId: item.id,
+      mode,
+      startX: e.clientX,
+      origStartSec: item.startSec,
+      origDurationSec: item.durationSec,
+      frozenPxPerSec: timelineScale.pxPerSec,
     });
   };
 
@@ -1047,29 +1198,61 @@ export function EditorTimeline({
 
                 {TIMELINE_LAYER_MENU_ITEMS.map((item) => {
                   const Icon = item.icon;
+                  const isDisabled = item.disabled;
                   return (
                     <button
                       key={item.id}
                       type="button"
                       role="menuitem"
-                      disabled
-                      aria-disabled="true"
-                      className="flex w-full items-center gap-2.5 rounded-[8px] bg-slate-50/70 px-2.5 py-1.5 text-left"
+                      disabled={isDisabled}
+                      aria-disabled={isDisabled ? "true" : undefined}
+                      onClick={() => {
+                        if (isDisabled) return;
+                        setAddLayerOpen(false);
+                        if (item.id === "text-overlay") {
+                          onAddTextOverlay?.();
+                        }
+                      }}
+                      className={
+                        isDisabled
+                          ? "flex w-full items-center gap-2.5 rounded-[8px] bg-slate-50/70 px-2.5 py-1.5 text-left"
+                          : "flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition-colors duration-[120ms] hover:bg-slate-900/[0.06]"
+                      }
                     >
-                      <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-slate-200/75 text-slate-600">
+                      <span
+                        className={
+                          isDisabled
+                            ? "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-slate-200/75 text-slate-600"
+                            : "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-blue-600/12 text-[var(--accent-primary)]"
+                        }
+                      >
                         <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block text-[12px] font-medium text-slate-600">
+                        <span
+                          className={
+                            isDisabled
+                              ? "block text-[12px] font-medium text-slate-600"
+                              : "block text-[12px] font-semibold text-[var(--text-primary)]"
+                          }
+                        >
                           {item.label}
                         </span>
-                        <span className="block text-[10px] text-slate-500">
+                        <span
+                          className={
+                            isDisabled
+                              ? "block text-[10px] text-[var(--text-muted)]"
+                              : "block text-[10px] text-[var(--text-muted)]"
+                          }
+                        >
                           {item.subtitle}
                         </span>
                       </span>
-                      <span className="rounded-full bg-slate-200/85 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-slate-700">
-                        Soon
-                      </span>
+                      {isDisabled && (
+                        <span className="rounded-full bg-slate-200/85 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-slate-700">
+                          Soon
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -1259,7 +1442,7 @@ export function EditorTimeline({
           onScroll={(e) => setScrollLeft(e.currentTarget.scrollLeft)}
           className="glint-scroll relative min-h-[76px] flex-1 overflow-x-auto overflow-y-hidden rounded-[10px] border border-[var(--border-hairline)] bg-slate-900/[0.06]"
         >
-          {blockLayouts.blocks.length === 0 && audioLayers.length === 0 ? (
+          {blockLayouts.blocks.length === 0 && audioLayers.length === 0 && overlays.length === 0 ? (
             <div className="flex h-full items-center justify-center px-4 text-[12px] text-[var(--text-muted)]">
               Timeline is empty. Send clips from Player, add from Library, or click Add Layer.
             </div>
@@ -2028,6 +2211,115 @@ export function EditorTimeline({
                                 <span className="h-4 w-[3px] rounded-full bg-[#6d28d9]/40 group-hover/handle:bg-[#6d28d9]" />
                               </div>
                             )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Track 3: Overlays Layer (shown when overlays.length > 0) */}
+                {overlays.length > 0 && (
+                  <div
+                    data-testid="editor-overlays-track-row"
+                    className="relative flex h-8 items-stretch border-t border-[var(--border-hairline)] bg-[rgba(241,245,249,0.5)]"
+                  >
+                    <div
+                      style={{ width: `${gutterWidthPx}px` }}
+                      className="sticky left-0 z-20 flex shrink-0 items-center justify-between gap-1 border-r border-[var(--border-hairline)] bg-[rgba(248,250,252,0.96)] px-2"
+                    >
+                      <div className="flex min-w-0 items-center gap-1">
+                        <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
+                        <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                          Overlays
+                        </span>
+                      </div>
+                      {onAddTextOverlay && (
+                        <button
+                          type="button"
+                          onClick={onAddTextOverlay}
+                          aria-label="Add text overlay"
+                          title="Add text overlay"
+                          className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-[var(--text-secondary)] hover:bg-slate-200/70 hover:text-[var(--text-primary)]"
+                        >
+                          <Plus className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div
+                      data-testid="editor-overlays-track"
+                      className="relative flex-1"
+                      style={{ width: `${timelineScale.contentWidthPx}px` }}
+                    >
+                      {overlays.map((item) => {
+                        const isSelected = item.id === selectedOverlayId;
+                        const leftPx = item.startSec * activePxPerSec;
+                        const widthPx = Math.max(36, item.durationSec * activePxPerSec);
+                        const KindIcon =
+                          item.kind === "killfeed"
+                            ? Crosshair
+                            : item.kind === "progress_bar"
+                              ? Minus
+                              : Type;
+                        const blockLabel =
+                          item.kind === "text"
+                            ? item.payload.text || "Text"
+                            : item.kind === "killfeed"
+                              ? `${item.payload.killer} > ${item.payload.victim}`
+                              : "Progress Bar";
+
+                        return (
+                          <div
+                            key={item.id}
+                            data-testid={`editor-overlay-block-${item.id}`}
+                            onPointerDown={(e) => handleOverlayPointerDown(e, item, "move")}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              onRemoveOverlay?.(item.id);
+                            }}
+                            style={{
+                              left: `${leftPx}px`,
+                              width: `${widthPx}px`,
+                            }}
+                            className={`group/ov absolute top-1 bottom-1 flex cursor-grab items-center rounded-[6px] border px-2 text-[11px] font-medium select-none active:cursor-grabbing ${
+                              isSelected
+                                ? "z-10 border-[var(--accent-primary)] bg-blue-50 text-[var(--accent-text)] ring-2 ring-[var(--accent-primary)]"
+                                : "border-slate-300/90 bg-white/90 text-[var(--text-primary)] hover:border-blue-400"
+                            }`}
+                          >
+                            <div
+                              role="separator"
+                              aria-orientation="vertical"
+                              aria-label="Resize overlay start"
+                              data-overlay-edge="start"
+                              onPointerDown={(e) => handleOverlayPointerDown(e, item, "resize-start")}
+                              className="absolute inset-y-0 left-0 z-20 w-2 cursor-ew-resize"
+                            />
+                            <KindIcon className="mr-1.5 h-3 w-3 shrink-0 opacity-80" aria-hidden="true" />
+                            <span className="min-w-0 flex-1 truncate">{blockLabel}</span>
+                            {onRemoveOverlay && (
+                              <button
+                                type="button"
+                                aria-label="Delete overlay"
+                                title="Delete overlay"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onRemoveOverlay(item.id);
+                                }}
+                                className="ml-1 hidden h-4 w-4 shrink-0 items-center justify-center rounded text-slate-500 hover:bg-rose-50 hover:text-rose-600 group-hover/ov:inline-flex"
+                              >
+                                <Trash2 className="h-3 w-3" aria-hidden="true" />
+                              </button>
+                            )}
+                            <div
+                              role="separator"
+                              aria-orientation="vertical"
+                              aria-label="Resize overlay end"
+                              data-overlay-edge="end"
+                              onPointerDown={(e) => handleOverlayPointerDown(e, item, "resize-end")}
+                              className="absolute inset-y-0 right-0 z-20 w-2 cursor-ew-resize"
+                            />
                           </div>
                         );
                       })}

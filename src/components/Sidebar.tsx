@@ -7,6 +7,7 @@ import {
   Layers,
   Pencil,
   Plus,
+  Sparkles,
   Star,
   Trash2,
 } from "lucide-react";
@@ -31,6 +32,8 @@ interface SidebarProps {
   collections: CollectionSummary[];
   maxStorageGb: number;
   onCreateCollection: () => void;
+  onCreateSmartCollection?: () => void;
+  onEditSmartCollection?: (collection: CollectionSummary) => void;
   onOpenStorageSettings: () => void;
   onOpenAsRealFolder: (collection: CollectionSummary) => void;
   onMergeCollection: (collection: CollectionSummary) => void;
@@ -59,6 +62,8 @@ export function Sidebar({
   collections,
   maxStorageGb,
   onCreateCollection,
+  onCreateSmartCollection,
+  onEditSmartCollection,
   onOpenStorageSettings,
   onOpenAsRealFolder,
   onMergeCollection,
@@ -72,6 +77,7 @@ export function Sidebar({
   );
 
   const manualCollections = collections.filter((c) => c.kind === "manual");
+  const smartCollections = collections.filter((c) => c.kind === "smart");
 
   const usedGbNum = stats.totalSizeBytes / (1024 * 1024 * 1024);
   const usedGbStr = formatGb(stats.totalSizeBytes);
@@ -218,6 +224,95 @@ export function Sidebar({
                       {game.clipCount}
                     </span>
                   </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="mt-5">
+          <div className="mb-1.5 flex items-center justify-between px-3">
+            <span className="text-[12px] font-semibold tracking-[0.02em] text-[var(--text-secondary)]">
+              Smart Collections
+            </span>
+            {onCreateSmartCollection && (
+              <button
+                type="button"
+                onClick={onCreateSmartCollection}
+                aria-label="New Smart Collection"
+                title="New Smart Collection"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] text-[var(--text-muted)] hover:bg-slate-900/5 hover:text-[var(--text-primary)] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          {smartCollections.length > 0 && (
+            <div className="space-y-0.5">
+              {smartCollections.map((col) => {
+                const active = isSameDestination(destination, {
+                  kind: "collection",
+                  collectionId: col.id,
+                });
+                return (
+                  <div key={col.id} className="group flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        selectAndMaybeClose({ kind: "collection", collectionId: col.id })
+                      }
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onOpenContextMenu(e.clientX, e.clientY, [
+                          ...(onEditSmartCollection
+                            ? [
+                                {
+                                  id: "edit-smart",
+                                  label: "Edit Rules",
+                                  icon: Pencil,
+                                  onSelect: () => onEditSmartCollection(col),
+                                },
+                              ]
+                            : []),
+                          {
+                            id: "delete-smart",
+                            label: "Delete Collection",
+                            icon: Trash2,
+                            danger: true,
+                            onSelect: () => onDeleteCollection(col),
+                          },
+                        ]);
+                      }}
+                      className={`${navItemClass(active)} min-w-0 flex-1`}
+                    >
+                      {activeIndicator(active)}
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <Sparkles
+                          className="h-4 w-4 shrink-0 text-[var(--accent-primary)]"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{col.name}</span>
+                      </span>
+                      <span className="font-mono-tabular shrink-0 text-[11px] text-[var(--text-muted)]">
+                        {col.clipCount}
+                      </span>
+                    </button>
+                    {onEditSmartCollection && (
+                      <button
+                        type="button"
+                        aria-label={`Edit ${col.name}`}
+                        title={`Edit ${col.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEditSmartCollection(col);
+                        }}
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[5px] text-[var(--text-muted)] opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-slate-900/10 hover:text-[var(--text-primary)] [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
+                      >
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>

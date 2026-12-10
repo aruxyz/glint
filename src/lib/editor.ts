@@ -2,12 +2,16 @@ import { estimateExportBytes } from "./format";
 import type {
   AudioTrackMix,
   ClipSummary,
+  ColorGradeConfig,
+  ColorGradePresetId,
   EditorAudioLayer,
   EditorExportPreset,
   EditorFraming,
+  EditorOverlayItem,
   EditorSegment,
   EditorSpeed,
   EditorTransition,
+  FacecamLayoutConfig,
   ProbedAudioFile,
 } from "./types";
 
@@ -19,6 +23,129 @@ export const EDITOR_MIN_ACTIVE_BODY_SEC = 0.20;
 export const EDITOR_MIN_SEGMENT_FOR_CROSSFADE = 0.8;
 export const EDITOR_MIN_TRIM_SEC = 0.25;
 export const EDITOR_MIN_AUDIO_TRIM_SEC = 0.25;
+export const EDITOR_MIN_OVERLAY_DURATION_SEC = 0.25;
+
+export const DEFAULT_FACECAM_LAYOUT: FacecamLayoutConfig = {
+  mode: "none",
+  sourceCrop: { x: 0.03, y: 0.62, w: 0.28, h: 0.32 },
+  splitTopRatio: 0.33,
+  circleDiameterRatio: 0.26,
+  circleCenterX: 0.5,
+  circleCenterY: 0.2,
+  borderWidthPx: 4,
+  borderColor: "#FFFFFF",
+};
+
+export const DEFAULT_COLOR_GRADE: ColorGradeConfig = {
+  presetId: "none",
+  intensity: 1,
+};
+
+export interface ColorGradePresetDef {
+  id: ColorGradePresetId;
+  label: string;
+  swatch: string;
+}
+
+export const COLOR_GRADE_PRESETS: ColorGradePresetDef[] = [
+  { id: "none", label: "None", swatch: "linear-gradient(135deg, #E2E8F0, #CBD5E1)" },
+  { id: "crisp_esports", label: "Crisp Esports", swatch: "linear-gradient(135deg, #38BDF8, #1D4ED8)" },
+  { id: "warm_cinema", label: "Warm Cinema", swatch: "linear-gradient(135deg, #F59E0B, #B45309)" },
+  { id: "neon_pop", label: "Neon Pop", swatch: "linear-gradient(135deg, #22D3EE, #A855F7)" },
+  { id: "cool_matte", label: "Cool Matte", swatch: "linear-gradient(135deg, #64748B, #334155)" },
+  { id: "high_contrast", label: "High Contrast", swatch: "linear-gradient(135deg, #0F172A, #475569)" },
+];
+
+export function makeEditorOverlayId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `ov-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function normalizeFacecamLayout(raw?: Partial<FacecamLayoutConfig> | null): FacecamLayoutConfig {
+  const mode = raw?.mode === "split" || raw?.mode === "circle" ? raw.mode : "none";
+  const crop = raw?.sourceCrop;
+  const w = Math.max(0.05, Math.min(1, typeof crop?.w === "number" ? crop.w : DEFAULT_FACECAM_LAYOUT.sourceCrop.w));
+  const h = Math.max(0.05, Math.min(1, typeof crop?.h === "number" ? crop.h : DEFAULT_FACECAM_LAYOUT.sourceCrop.h));
+  const x = Math.max(0, Math.min(1 - w, typeof crop?.x === "number" ? crop.x : DEFAULT_FACECAM_LAYOUT.sourceCrop.x));
+  const y = Math.max(0, Math.min(1 - h, typeof crop?.y === "number" ? crop.y : DEFAULT_FACECAM_LAYOUT.sourceCrop.y));
+  return {
+    mode,
+    sourceCrop: { x, y, w, h },
+    splitTopRatio: Math.max(0.2, Math.min(0.5, typeof raw?.splitTopRatio === "number" ? raw.splitTopRatio : 0.33)),
+    circleDiameterRatio: Math.max(
+      0.15,
+      Math.min(0.45, typeof raw?.circleDiameterRatio === "number" ? raw.circleDiameterRatio : 0.26)
+    ),
+    circleCenterX: Math.max(0.1, Math.min(0.9, typeof raw?.circleCenterX === "number" ? raw.circleCenterX : 0.5)),
+    circleCenterY: Math.max(0.1, Math.min(0.9, typeof raw?.circleCenterY === "number" ? raw.circleCenterY : 0.2)),
+    borderWidthPx: Math.max(0, Math.min(12, typeof raw?.borderWidthPx === "number" ? Math.round(raw.borderWidthPx) : 4)),
+    borderColor: typeof raw?.borderColor === "string" && raw.borderColor ? raw.borderColor : "#FFFFFF",
+  };
+}
+
+export function normalizeColorGrade(raw?: Partial<ColorGradeConfig> | null): ColorGradeConfig {
+  const validIds: ColorGradePresetId[] = [
+    "none",
+    "crisp_esports",
+    "warm_cinema",
+    "neon_pop",
+    "cool_matte",
+    "high_contrast",
+  ];
+  const presetId = raw?.presetId && validIds.includes(raw.presetId) ? raw.presetId : "none";
+  const intensity =
+    typeof raw?.intensity === "number" && Number.isFinite(raw.intensity)
+      ? Math.max(0, Math.min(1, raw.intensity))
+      : 1;
+  return { presetId, intensity };
+}
+
+export function normalizeEditorOverlay(item: EditorOverlayItem): EditorOverlayItem {
+  const startSec = Math.max(0, Number.isFinite(item.startSec) ? item.startSec : 0);
+  const durationSec = Math.max(
+    EDITOR_MIN_OVERLAY_DURATION_SEC,
+    Number.isFinite(item.durationSec) ? item.durationSec : 3
+  );
+  const x = Math.max(0, Math.min(1, Number.isFinite(item.x) ? item.x : 0.5));
+  const y = Math.max(0, Math.min(1, Number.isFinite(item.y) ? item.y : 0.5));
+  const scale = Math.max(0.25, Math.min(3, Number.isFinite(item.scale) ? item.scale : 1));
+  const opacity = Math.max(0, Math.min(1, Number.isFinite(item.opacity) ? item.opacity : 1));
+  const zIndex = Math.max(0, Math.round(Number.isFinite(item.zIndex) ? item.zIndex : 0));
+  return {
+    ...item,
+    startSec,
+    durationSec,
+    x,
+    y,
+    scale,
+    opacity,
+    zIndex,
+  };
+}
+
+export function createDefaultTextOverlay(startSec: number, zIndex = 0): EditorOverlayItem {
+  return {
+    id: makeEditorOverlayId(),
+    kind: "text",
+    startSec: Math.max(0, startSec),
+    durationSec: 3,
+    zIndex,
+    x: 0.5,
+    y: 0.18,
+    scale: 1,
+    opacity: 1,
+    payload: {
+      text: "NICE SHOT",
+      fontSize: 36,
+      color: "#FFFFFF",
+      bgColor: "rgba(15, 23, 42, 0.72)",
+      align: "center",
+      bold: true,
+    },
+  };
+}
 
 export function roundTransitionDuration(value: number, fine = false): number {
   if (!Number.isFinite(value) || value < MIN_TRANSITION_SEC) return 0;
@@ -159,15 +286,50 @@ export function normalizeEditorSegment(seg: EditorSegment): EditorSegment {
   };
 }
 
-export function computeColorPreviewFilter(vibrance: number, saturation: number): string {
+export function computeColorGradePreviewFilter(colorGrade?: ColorGradeConfig): string {
+  if (!colorGrade || colorGrade.presetId === "none" || colorGrade.intensity <= 0) {
+    return "";
+  }
+  const t = Math.max(0, Math.min(1, colorGrade.intensity));
+  const lerp = (base: number, target: number) => (base + (target - base) * t).toFixed(3);
+  switch (colorGrade.presetId) {
+    case "crisp_esports":
+      return `contrast(${lerp(1, 1.18)}) saturate(${lerp(1, 1.24)}) brightness(${lerp(1, 1.04)})`;
+    case "warm_cinema":
+      return `sepia(${lerp(0, 0.22)}) saturate(${lerp(1, 1.14)}) contrast(${lerp(1, 1.1)})`;
+    case "neon_pop":
+      return `saturate(${lerp(1, 1.48)}) contrast(${lerp(1, 1.2)}) brightness(${lerp(1, 1.03)})`;
+    case "cool_matte":
+      return `saturate(${lerp(1, 0.82)}) contrast(${lerp(1, 0.94)}) hue-rotate(${(t * 8).toFixed(1)}deg)`;
+    case "high_contrast":
+      return `contrast(${lerp(1, 1.32)}) saturate(${lerp(1, 1.08)}) brightness(${lerp(1, 0.98)})`;
+    default:
+      return "";
+  }
+}
+
+export function computeColorPreviewFilter(
+  vibrance: number,
+  saturation: number,
+  colorGrade?: ColorGradeConfig
+): string {
   const vib = clampVibrance(vibrance);
   const sat = clampSaturation(saturation);
-  if (vib === 0 && sat === 100) return "none";
+  const parts: string[] = [];
 
-  const satFactor = Math.max(0, sat / 100);
-  const vibFactor = vib >= 0 ? 1 + (vib / 100) * 0.45 : 1 + (vib / 100) * 0.55;
-  const contrastBoost = vib > 0 ? 1 + (vib / 100) * 0.05 : 1;
-  return `saturate(${(satFactor * vibFactor).toFixed(3)}) contrast(${contrastBoost.toFixed(3)})`;
+  if (vib !== 0 || sat !== 100) {
+    const satFactor = Math.max(0, sat / 100);
+    const vibFactor = vib >= 0 ? 1 + (vib / 100) * 0.45 : 1 + (vib / 100) * 0.55;
+    const contrastBoost = vib > 0 ? 1 + (vib / 100) * 0.05 : 1;
+    parts.push(`saturate(${(satFactor * vibFactor).toFixed(3)}) contrast(${contrastBoost.toFixed(3)})`);
+  }
+
+  const gradeFilter = computeColorGradePreviewFilter(colorGrade);
+  if (gradeFilter) {
+    parts.push(gradeFilter);
+  }
+
+  return parts.length > 0 ? parts.join(" ") : "none";
 }
 
 export function getFramingObjectClass(framing: EditorFraming): string {

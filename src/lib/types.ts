@@ -282,13 +282,166 @@ export type NavDestination =
   | { kind: "game"; gameId: string }
   | { kind: "collection"; collectionId: string };
 
-export type EditorSpeed = 0.5 | 1 | 1.5 | 2;
+export type EditorSpeed = 0.5 | 0.75 | 1 | 1.25 | 1.5 | 2;
 export type EditorTransition = "cut" | "crossfade" | "fade";
 export type EditorTransitionOut = "cut" | "fade";
 export type EditorFraming = "fit" | "fill" | "stretch";
 export type EditorExportPreset = "original" | "discord_10mb" | "discord_25mb";
-export type EditorVerticalStyle = "blur" | "crop";
-export type EditorWorkspaceTab = "segments" | "adjust" | "export";
+export type EditorVerticalStyle = "blur" | "crop" | "facecam_split" | "facecam_circle";
+export type EditorWorkspaceTab = "segments" | "adjust" | "export" | "extensions";
+
+export type EditorOverlayKind = "text" | "killfeed" | "progress_bar";
+
+export interface EditorTextOverlayPayload {
+  text: string;
+  fontSize: number;
+  color: string;
+  bgColor?: string;
+  align: "left" | "center" | "right";
+  bold: boolean;
+}
+
+export interface EditorKillfeedOverlayPayload {
+  game: "valorant" | "cs2";
+  killer: string;
+  victim: string;
+  weapon: string;
+  headshot: boolean;
+  teamColor: "teal" | "red" | "gold";
+}
+
+export interface EditorProgressBarOverlayPayload {
+  style: "solid" | "pill" | "segmented";
+  heightPx: number;
+  accentColor: string;
+  trackColor: string;
+  position: "top" | "bottom";
+}
+
+export type EditorOverlayItem =
+  | {
+      id: string;
+      kind: "text";
+      startSec: number;
+      durationSec: number;
+      zIndex: number;
+      x: number;
+      y: number;
+      scale: number;
+      opacity: number;
+      payload: EditorTextOverlayPayload;
+    }
+  | {
+      id: string;
+      kind: "killfeed";
+      startSec: number;
+      durationSec: number;
+      zIndex: number;
+      x: number;
+      y: number;
+      scale: number;
+      opacity: number;
+      payload: EditorKillfeedOverlayPayload;
+    }
+  | {
+      id: string;
+      kind: "progress_bar";
+      startSec: number;
+      durationSec: number;
+      zIndex: number;
+      x: number;
+      y: number;
+      scale: number;
+      opacity: number;
+      payload: EditorProgressBarOverlayPayload;
+    };
+
+export type FacecamLayoutMode = "none" | "split" | "circle";
+
+export interface FacecamCropRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface FacecamLayoutConfig {
+  mode: FacecamLayoutMode;
+  sourceCrop: FacecamCropRect;
+  splitTopRatio: number;
+  circleDiameterRatio: number;
+  circleCenterX: number;
+  circleCenterY: number;
+  borderWidthPx: number;
+  borderColor: string;
+}
+
+export type ColorGradePresetId =
+  | "none"
+  | "crisp_esports"
+  | "warm_cinema"
+  | "neon_pop"
+  | "cool_matte"
+  | "high_contrast";
+
+export interface ColorGradeConfig {
+  presetId: ColorGradePresetId;
+  intensity: number;
+}
+
+export interface DetectedKillEvent {
+  id: string;
+  timestampSec: number;
+  confidence: number;
+  game: "valorant" | "cs2";
+  label: string;
+}
+
+export interface KillScanProgressPayload {
+  jobId: string;
+  progress: number;
+  status: "scanning" | "done" | "cancelled" | "error";
+}
+
+export type SmartRuleField =
+  | "game"
+  | "tag"
+  | "title"
+  | "favorite"
+  | "duration_sec"
+  | "created_days_ago";
+
+export type SmartRuleOperator =
+  | "equals"
+  | "not_equals"
+  | "contains"
+  | "includes"
+  | "gt"
+  | "lt"
+  | "gte"
+  | "lte";
+
+export interface SmartRuleCondition {
+  field: SmartRuleField;
+  op: SmartRuleOperator;
+  value: string | number | boolean;
+}
+
+export interface SmartRules {
+  match_mode: "all" | "any";
+  conditions: SmartRuleCondition[];
+}
+
+export interface RasterizedOverlayDescriptor {
+  id: string;
+  pngBase64: string;
+  startSec: number;
+  endSec: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 export interface EditorSegment {
   id: string;
@@ -317,6 +470,8 @@ export interface EditorExportOptions {
   copyToClipboard: boolean;
   addToLibrary: boolean;
   outputName: string;
+  facecamLayout?: FacecamLayoutConfig;
+  colorGrade?: ColorGradeConfig;
 }
 
 export interface EditorAudioLayer {
@@ -390,6 +545,11 @@ export interface StartEditorExportRequest {
   audioLayers: EditorAudioLayerInput[];
   preset: EditorExportPreset;
   verticalStyle: EditorVerticalStyle | "none";
+  verticalMode?: "none" | "blur" | "crop" | "facecam_split" | "facecam_circle";
+  facecamLayout?: FacecamLayoutConfig;
+  overlays?: EditorOverlayItem[];
+  rasterizedOverlays?: RasterizedOverlayDescriptor[];
+  colorGrade?: ColorGradeConfig;
   normalizeAudio: boolean;
   copyToClipboard: boolean;
   addToLibrary: boolean;
@@ -435,6 +595,7 @@ export interface EditorProjectPayload {
   version: 1 | 2;
   segments: EditorProjectSegmentData[];
   audioLayers?: EditorAudioLayerData[];
+  overlays?: EditorOverlayItem[];
   exportOptions: EditorExportOptions;
 }
 
@@ -461,6 +622,7 @@ export interface EditorProjectDetail {
   updatedAt: string;
   segments: EditorSegment[];
   audioLayers: EditorAudioLayer[];
+  overlays?: EditorOverlayItem[];
   exportOptions: EditorExportOptions;
 }
 

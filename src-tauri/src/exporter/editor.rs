@@ -3,8 +3,8 @@ use std::path::Path;
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
 use crate::exporter::args::{
-    append_bitrate_video_encoder_args, append_hq_video_encoder_args, calculate_discord_bitrate,
-    validate_export_plan, BitratePlan, LOUDNORM_FILTER,
+    append_bitrate_video_encoder_args, append_hq_video_encoder_args, build_color_grade_filters,
+    calculate_discord_bitrate, validate_export_plan, BitratePlan, LOUDNORM_FILTER,
 };
 use crate::exporter::runner::{
     run_discord_export_with_retry, run_hw_with_x264_fallback, ActiveJobControl, ExportRunError,
@@ -12,8 +12,8 @@ use crate::exporter::runner::{
 };
 use crate::exporter::sanitize::validate_export_range;
 use crate::models::{
-    AudioTrackMix, EditorAudioLayerInput, EditorSegmentInput, ExportPreset, SourceType,
-    StartEditorExportRequest,
+    AudioTrackMix, ColorGradeConfig, EditorAudioLayerInput, EditorSegmentInput,
+    ExportOverlayInput, ExportPreset, FacecamLayoutConfig, SourceType, StartEditorExportRequest,
 };
 use crate::paths::normalize_windows_path;
 
@@ -34,6 +34,8 @@ pub enum EditorVerticalMode {
     None,
     Blur,
     Crop,
+    FacecamSplit,
+    FacecamCircle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -117,9 +119,23 @@ impl PreparedEditorAudioLayer {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct PreparedEditorOverlay {
+    pub path: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
 pub struct PreparedEditorTimeline {
     pub segments: Vec<PreparedEditorSegment>,
     pub audio_layers: Vec<PreparedEditorAudioLayer>,
+    pub overlays: Vec<PreparedEditorOverlay>,
+    pub facecam_layout: Option<FacecamLayoutConfig>,
+    pub color_grade: Option<ColorGradeConfig>,
     pub preset_mode: EditorPresetMode,
     pub vertical_mode: EditorVerticalMode,
     pub total_duration: f64,
@@ -143,6 +159,8 @@ pub fn parse_editor_vertical_style(raw: &str) -> AppResult<EditorVerticalMode> {
         "none" => Ok(EditorVerticalMode::None),
         "blur" => Ok(EditorVerticalMode::Blur),
         "crop" => Ok(EditorVerticalMode::Crop),
+        "facecam_split" => Ok(EditorVerticalMode::FacecamSplit),
+        "facecam_circle" => Ok(EditorVerticalMode::FacecamCircle),
         other => Err(AppError::InvalidInput(format!(
             "Unsupported verticalStyle '{other}'"
         ))),
@@ -346,6 +364,7 @@ pub fn prepare_editor_timeline(
         audio_layers.push(prepare_single_audio_layer(layer)?);
     }
 
+    let overlays = prepare_editor_overlays(&request.overlays, total_duration);
     let inherited_game_id = if same_game { first_game_id } else { None };
     let inherited_source_type = if inherited_game_id.is_some() {
         first_source_type
@@ -356,12 +375,46 @@ pub fn prepare_editor_timeline(
     Ok(PreparedEditorTimeline {
         segments: prepared,
         audio_layers,
+        overlays,
+        facecam_layout: request.facecam_layout.clone(),
+        color_grade: request.color_grade.clone(),
         preset_mode,
         vertical_mode,
         total_duration,
         inherited_game_id,
         inherited_source_type,
     })
+}
+
+fn prepare_editor_overlays(
+    raw: &[ExportOverlayInput],
+    total_duration: f64,
+) -> Vec<PreparedEditorOverlay> {
+    raw.iter()
+        .filter_map(|ov| {
+            let trimmed = ov.path.trim();
+            if trimmed.is_empty() || !normalize_windows_path(Path::new(trimmed)).is_file() {
+                return None;
+            }
+            if !ov.start_sec.is_finite() || !ov.end_sec.is_finite() {
+                return None;
+            }
+            let start_sec = ov.start_sec.max(0.0);
+            let end_sec = ov.end_sec.min(total_duration);
+            if end_sec <= start_sec || start_sec >= total_duration {
+                return None;
+            }
+            Some(PreparedEditorOverlay {
+                path: trimmed.to_string(),
+                start_sec,
+                end_sec,
+                x: if ov.x.is_finite() { ov.x } else { 0.0 },
+                y: if ov.y.is_finite() { ov.y } else { 0.0 },
+                width: if ov.width.is_finite() { ov.width } else { 0.25 },
+                height: if ov.height.is_finite() { ov.height } else { 0.1 },
+            })
+        })
+        .collect()
 }
 
 fn prepare_single_audio_layer(layer: &EditorAudioLayerInput) -> AppResult<PreparedEditorAudioLayer> {
@@ -527,7 +580,10 @@ fn target_dimensions(vertical_mode: EditorVerticalMode, downscale_720p: bool) ->
                 (1920, 1080)
             }
         }
-        EditorVerticalMode::Blur | EditorVerticalMode::Crop => {
+        EditorVerticalMode::Blur
+        | EditorVerticalMode::Crop
+        | EditorVerticalMode::FacecamSplit
+        | EditorVerticalMode::FacecamCircle => {
             if downscale_720p {
                 (720, 1280)
             } else {
@@ -537,11 +593,67 @@ fn target_dimensions(vertical_mode: EditorVerticalMode, downscale_720p: bool) ->
     }
 }
 
+fn sanitized_facecam_crop(layout: &FacecamLayoutConfig) -> (f64, f64, f64, f64) {
+    let cw = if layout.source_crop.w.is_finite() {
+        layout.source_crop.w.clamp(0.05, 1.0)
+    } else {
+        0.25
+    };
+    let ch = if layout.source_crop.h.is_finite() {
+        layout.source_crop.h.clamp(0.05, 1.0)
+    } else {
+        0.25
+    };
+    let cx = if layout.source_crop.x.is_finite() {
+        layout.source_crop.x.clamp(0.0, (1.0 - cw).max(0.0))
+    } else {
+        0.0
+    };
+    let cy = if layout.source_crop.y.is_finite() {
+        layout.source_crop.y.clamp(0.0, (1.0 - ch).max(0.0))
+    } else {
+        0.0
+    };
+    (cx, cy, cw, ch)
+}
+
+fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
+    let trimmed = hex.trim().trim_start_matches('#');
+    if trimmed.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&trimmed[0..2], 16),
+            u8::from_str_radix(&trimmed[2..4], 16),
+            u8::from_str_radix(&trimmed[4..6], 16),
+        ) {
+            return (r, g, b);
+        }
+    }
+    (255, 255, 255)
+}
+
+fn resolve_overlay_rect(ov: &PreparedEditorOverlay, canvas_w: i32, canvas_h: i32) -> (i32, i32, i32, i32) {
+    let is_normalized = ov.width > 0.0 && ov.width <= 1.0 && ov.height > 0.0 && ov.height <= 1.0;
+    if is_normalized {
+        let w = ((ov.width * canvas_w as f64).round() as i32).clamp(2, canvas_w);
+        let h = ((ov.height * canvas_h as f64).round() as i32).clamp(2, canvas_h);
+        let x = ((ov.x * canvas_w as f64).round() as i32).clamp(0, canvas_w.saturating_sub(w));
+        let y = ((ov.y * canvas_h as f64).round() as i32).clamp(0, canvas_h.saturating_sub(h));
+        (x, y, w, h)
+    } else {
+        let w = (ov.width.round() as i32).max(2);
+        let h = (ov.height.round() as i32).max(2);
+        let x = (ov.x.round() as i32).max(0);
+        let y = (ov.y.round() as i32).max(0);
+        (x, y, w, h)
+    }
+}
+
 fn append_segment_video_filter(
     fc_parts: &mut Vec<String>,
     idx: usize,
     seg: &PreparedEditorSegment,
     vertical_mode: EditorVerticalMode,
+    facecam_layout: Option<&FacecamLayoutConfig>,
     downscale_720p: bool,
 ) {
     let (w, h) = target_dimensions(vertical_mode, downscale_720p);
@@ -558,6 +670,64 @@ fn append_segment_video_filter(
     };
 
     match (vertical_mode, seg.framing) {
+        (EditorVerticalMode::FacecamSplit, _) => {
+            let default_fc = FacecamLayoutConfig::default();
+            let fc = facecam_layout.unwrap_or(&default_fc);
+            let (cx, cy, cw, ch) = sanitized_facecam_crop(fc);
+            let ratio = if fc.split_top_ratio.is_finite() {
+                fc.split_top_ratio.clamp(0.20, 0.50)
+            } else {
+                0.33
+            };
+            let top_h = (((h as f64 * ratio).round() as i32) / 2 * 2).clamp(2, h - 2);
+            let bot_h = (h - top_h).max(2);
+            fc_parts.push(format!(
+                "[{idx}:v:0]{pts_expr},split=2[main_src{idx}][cam_src{idx}];[cam_src{idx}]crop=iw*{cw:.6}:ih*{ch:.6}:iw*{cx:.6}:ih*{cy:.6},scale={w}:{top_h}:force_original_aspect_ratio=increase,crop={w}:{top_h},setsar=1[cam{idx}];[main_src{idx}]scale={w}:{bot_h}:force_original_aspect_ratio=increase,crop={w}:{bot_h},setsar=1[main{idx}];[cam{idx}][main{idx}]vstack=inputs=2,setsar=1{color_suffix},fps=60,format=yuv420p,settb=AVTB[v{idx}]"
+            ));
+        }
+        (EditorVerticalMode::FacecamCircle, _) => {
+            let default_fc = FacecamLayoutConfig::default();
+            let fc = facecam_layout.unwrap_or(&default_fc);
+            let (cx, cy, cw, ch) = sanitized_facecam_crop(fc);
+            let diam_ratio = if fc.circle_diameter_ratio.is_finite() {
+                fc.circle_diameter_ratio.clamp(0.15, 0.45)
+            } else {
+                0.26
+            };
+            let diameter = (((w as f64 * diam_ratio).round() as i32) / 2 * 2).clamp(32, w - 4);
+            let center_x = if fc.circle_center_x.is_finite() {
+                fc.circle_center_x.clamp(0.10, 0.90)
+            } else {
+                0.50
+            };
+            let center_y = if fc.circle_center_y.is_finite() {
+                fc.circle_center_y.clamp(0.10, 0.90)
+            } else {
+                0.20
+            };
+            let ox = ((w as f64 * center_x) - (diameter as f64 / 2.0))
+                .round()
+                .clamp(0.0, (w - diameter) as f64) as i32;
+            let oy = ((h as f64 * center_y) - (diameter as f64 / 2.0))
+                .round()
+                .clamp(0.0, (h - diameter) as f64) as i32;
+            let r_px = diameter as f64 / 2.0;
+            let bw = fc.border_width_px.clamp(0, 12) as f64;
+            let geq_expr = if bw > 0.0 {
+                let inner_r = (r_px - bw).max(0.0);
+                let (br, bg, bb) = parse_hex_rgb(&fc.border_color);
+                format!(
+                    "geq=r='if(lte(pow(X-{r_px:.2},2)+pow(Y-{r_px:.2},2),pow({inner_r:.2},2)),r(X,Y),{br})':g='if(lte(pow(X-{r_px:.2},2)+pow(Y-{r_px:.2},2),pow({inner_r:.2},2)),g(X,Y),{bg})':b='if(lte(pow(X-{r_px:.2},2)+pow(Y-{r_px:.2},2),pow({inner_r:.2},2)),b(X,Y),{bb})':a='if(lte(pow(X-{r_px:.2},2)+pow(Y-{r_px:.2},2),pow({r_px:.2},2)),255,0)'"
+                )
+            } else {
+                format!(
+                    "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lte(pow(X-{r_px:.2},2)+pow(Y-{r_px:.2},2),pow({r_px:.2},2)),255,0)'"
+                )
+            };
+            fc_parts.push(format!(
+                "[{idx}:v:0]{pts_expr},split=2[main_src{idx}][cam_src{idx}];[main_src{idx}]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1[main{idx}];[cam_src{idx}]crop=iw*{cw:.6}:ih*{ch:.6}:iw*{cx:.6}:ih*{cy:.6},scale={diameter}:{diameter}:force_original_aspect_ratio=increase,crop={diameter}:{diameter},setsar=1,format=rgba,{geq_expr}[cam{idx}];[main{idx}][cam{idx}]overlay={ox}:{oy}:format=auto,setsar=1{color_suffix},fps=60,format=yuv420p,settb=AVTB[v{idx}]"
+            ));
+        }
         (EditorVerticalMode::Blur, EditorFraming::Fit) => {
             fc_parts.push(format!(
                 "[{idx}:v:0]{pts_expr},split=2[bg_src{idx}][fg_src{idx}];[bg_src{idx}]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=24:6,setsar=1[bg{idx}];[fg_src{idx}]scale={w}:-2:force_original_aspect_ratio=decrease,setsar=1[fg{idx}];[bg{idx}][fg{idx}]overlay=(W-w)/2:(H-h)/2,setsar=1{color_suffix},fps=60,format=yuv420p,settb=AVTB[v{idx}]"
@@ -688,9 +858,39 @@ pub fn build_editor_export_args(
     encoder: &str,
     with_progress: bool,
 ) -> Vec<String> {
+    build_editor_export_args_with_options(
+        segments,
+        audio_layers,
+        &[],
+        None,
+        None,
+        out_path,
+        vertical_mode,
+        normalize_audio,
+        bitrate_plan,
+        encoder,
+        with_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_editor_export_args_with_options(
+    segments: &[PreparedEditorSegment],
+    audio_layers: &[PreparedEditorAudioLayer],
+    overlays: &[PreparedEditorOverlay],
+    facecam_layout: Option<&FacecamLayoutConfig>,
+    color_grade: Option<&ColorGradeConfig>,
+    out_path: &Path,
+    vertical_mode: EditorVerticalMode,
+    normalize_audio: bool,
+    bitrate_plan: Option<&BitratePlan>,
+    encoder: &str,
+    with_progress: bool,
+) -> Vec<String> {
     let mut args = vec!["-y".to_string()];
     let mut fc_parts = Vec::new();
     let downscale_720p = bitrate_plan.is_some_and(|p| p.downscale_720p);
+    let (canvas_w, canvas_h) = target_dimensions(vertical_mode, downscale_720p);
     let total_duration = compute_timeline_duration(segments);
     let audible_layers: Vec<&PreparedEditorAudioLayer> = audio_layers
         .iter()
@@ -708,7 +908,14 @@ pub fn build_editor_export_args(
             seg.file_path.clone(),
         ]);
 
-        append_segment_video_filter(&mut fc_parts, idx, seg, vertical_mode, downscale_720p);
+        append_segment_video_filter(
+            &mut fc_parts,
+            idx,
+            seg,
+            vertical_mode,
+            facecam_layout,
+            downscale_720p,
+        );
         append_segment_audio_filter(&mut fc_parts, idx, seg);
     }
 
@@ -722,6 +929,11 @@ pub fn build_editor_export_args(
             "-i".to_string(),
             layer.file_path.clone(),
         ]);
+    }
+
+    let overlay_input_base = segments.len() + audible_layers.len();
+    for ov in overlays {
+        args.extend(["-i".to_string(), ov.path.clone()]);
     }
 
     let has_crossfade = segments
@@ -803,7 +1015,7 @@ pub fn build_editor_export_args(
         (v_acc, a_acc)
     };
 
-    let final_v = if has_edge_fade {
+    let faded_v = if has_edge_fade {
         let mut v_fades = Vec::new();
         if fade_in_sec > 0.0 {
             v_fades.push(format!("fade=t=in:st=0:d={fade_in_sec:.3}"));
@@ -814,11 +1026,52 @@ pub fn build_editor_export_args(
                 "fade=t=out:st={fade_out_start:.3}:d={fade_out_sec:.3}"
             ));
         }
-        fc_parts.push(format!("{pre_fade_v}{}[vout]", v_fades.join(",")));
-        "[vout]".to_string()
+        let target = if overlays.is_empty() && color_grade.is_none() {
+            "[vout]"
+        } else {
+            "[v_faded]"
+        };
+        fc_parts.push(format!("{pre_fade_v}{}{target}", v_fades.join(",")));
+        target.to_string()
     } else {
         pre_fade_v
     };
+
+    let grade_filters = color_grade
+        .map(build_color_grade_filters)
+        .unwrap_or_default();
+    let graded_v = if !grade_filters.is_empty() {
+        let target = if overlays.is_empty() {
+            "[vout]"
+        } else {
+            "[v_graded]"
+        };
+        fc_parts.push(format!("{faded_v}{}{target}", grade_filters.join(",")));
+        target.to_string()
+    } else {
+        faded_v
+    };
+
+    let mut current_v = graded_v;
+    for (i, ov) in overlays.iter().enumerate() {
+        let ov_in_idx = overlay_input_base + i;
+        let (ox, oy, ow, oh) = resolve_overlay_rect(ov, canvas_w, canvas_h);
+        let scaled_label = format!("[ov_img{i}]");
+        fc_parts.push(format!(
+            "[{ov_in_idx}:v]scale={ow}:{oh},format=rgba{scaled_label}"
+        ));
+        let next_v = if i + 1 == overlays.len() {
+            "[vout]".to_string()
+        } else {
+            format!("[v_ov{i}]")
+        };
+        fc_parts.push(format!(
+            "{current_v}{scaled_label}overlay={ox}:{oy}:enable='between(t,{:.3},{:.3})':eof_action=pass{next_v}",
+            ov.start_sec, ov.end_sec
+        ));
+        current_v = next_v;
+    }
+    let final_v = current_v;
 
     let avideo_label = if has_edge_fade && has_any_clip_audio {
         let mut a_fades = Vec::new();
@@ -924,6 +1177,42 @@ pub async fn execute_editor_export_pipeline(
     hw_encoders: &[&str],
     ctrl: &ActiveJobControl,
 ) -> Result<(i64, String), ExportRunError> {
+    execute_editor_export_pipeline_with_options(
+        on_progress,
+        job_id,
+        segments,
+        audio_layers,
+        &[],
+        None,
+        None,
+        out_path,
+        total_duration,
+        preset_mode,
+        vertical_mode,
+        normalize_audio,
+        hw_encoders,
+        ctrl,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_editor_export_pipeline_with_options(
+    on_progress: Option<ProgressCallback>,
+    job_id: &str,
+    segments: &[PreparedEditorSegment],
+    audio_layers: &[PreparedEditorAudioLayer],
+    overlays: &[PreparedEditorOverlay],
+    facecam_layout: Option<&FacecamLayoutConfig>,
+    color_grade: Option<&ColorGradeConfig>,
+    out_path: &Path,
+    total_duration: f64,
+    preset_mode: EditorPresetMode,
+    vertical_mode: EditorVerticalMode,
+    normalize_audio: bool,
+    hw_encoders: &[&str],
+    ctrl: &ActiveJobControl,
+) -> Result<(i64, String), ExportRunError> {
     match preset_mode {
         EditorPresetMode::Original => {
             run_hw_with_x264_fallback(
@@ -935,9 +1224,12 @@ pub async fn execute_editor_export_pipeline(
                 hw_encoders,
                 ctrl,
                 |encoder| {
-                    build_editor_export_args(
+                    build_editor_export_args_with_options(
                         segments,
                         audio_layers,
+                        overlays,
+                        facecam_layout,
+                        color_grade,
                         out_path,
                         vertical_mode,
                         normalize_audio,
@@ -972,9 +1264,12 @@ pub async fn execute_editor_export_pipeline(
                 hw_encoders,
                 ctrl,
                 |active_plan, encoder| {
-                    build_editor_export_args(
+                    build_editor_export_args_with_options(
                         segments,
                         audio_layers,
+                        overlays,
+                        facecam_layout,
+                        color_grade,
                         out_path,
                         vertical_mode,
                         normalize_audio,
@@ -1410,5 +1705,101 @@ mod tests {
         assert!(fc.contains(
             "[avideo_faded][amusic0]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]"
         ));
+    }
+
+    #[test]
+    fn builds_facecam_split_circle_color_grade_and_timed_overlays() {
+        use crate::models::{FacecamSourceCrop};
+
+        let mut seg0 = sample_seg(r"C:\seg0.mp4", 0.0, 5.0, 0.5, EditorTransitionMode::Cut);
+        seg0.master_muted = true;
+        let segs = vec![seg0];
+
+        let facecam_split = FacecamLayoutConfig {
+            mode: "split".to_string(),
+            source_crop: FacecamSourceCrop {
+                x: 0.05,
+                y: 0.70,
+                w: 0.25,
+                h: 0.25,
+            },
+            split_top_ratio: 0.33,
+            ..FacecamLayoutConfig::default()
+        };
+        let grade = ColorGradeConfig {
+            preset_id: "crisp_esports".to_string(),
+            intensity: 1.0,
+        };
+        let overlays = vec![PreparedEditorOverlay {
+            path: r"C:\tmp\killfeed_1.png".to_string(),
+            start_sec: 1.0,
+            end_sec: 3.5,
+            x: 0.1,
+            y: 0.2,
+            width: 0.5,
+            height: 0.1,
+        }];
+
+        let args = build_editor_export_args_with_options(
+            &segs,
+            &[],
+            &overlays,
+            Some(&facecam_split),
+            Some(&grade),
+            Path::new(r"C:\out_split.mp4"),
+            EditorVerticalMode::FacecamSplit,
+            false,
+            None,
+            "libx264",
+            true,
+        );
+        let fc = args
+            .windows(2)
+            .find(|w| w[0] == "-filter_complex")
+            .map(|w| w[1].clone())
+            .expect("filter_complex");
+
+        assert!(fc.contains("vstack=inputs=2"));
+        assert!(fc.contains("crop=iw*0.250000:ih*0.250000:iw*0.050000:ih*0.700000"));
+        assert!(fc.contains("anullsrc=r=48000:cl=stereo"));
+        assert!(fc.contains("eq=contrast=1.120:saturation=1.180"));
+        assert!(fc.contains("unsharp=5:5:0.600:5:5:0.0"));
+        assert!(fc.contains("[1:v]scale=540:192,format=rgba[ov_img0]"));
+        assert!(fc.contains("overlay=108:384:enable='between(t,1.000,3.500)':eof_action=pass[vout]"));
+
+        let facecam_circle = FacecamLayoutConfig {
+            mode: "circle".to_string(),
+            circle_diameter_ratio: 0.26,
+            circle_center_x: 0.50,
+            circle_center_y: 0.20,
+            border_width_px: 4,
+            border_color: "#FF00AA".to_string(),
+            ..FacecamLayoutConfig::default()
+        };
+        let args_circle = build_editor_export_args_with_options(
+            &segs,
+            &[],
+            &[],
+            Some(&facecam_circle),
+            Some(&ColorGradeConfig {
+                preset_id: "warm_cinema".to_string(),
+                intensity: 0.5,
+            }),
+            Path::new(r"C:\out_circle.mp4"),
+            EditorVerticalMode::FacecamCircle,
+            false,
+            None,
+            "libx264",
+            true,
+        );
+        let fc_circle = args_circle
+            .windows(2)
+            .find(|w| w[0] == "-filter_complex")
+            .map(|w| w[1].clone())
+            .expect("filter_complex");
+
+        assert!(fc_circle.contains("format=rgba,geq="));
+        assert!(fc_circle.contains("overlay=400:244:format=auto"));
+        assert!(fc_circle.contains("colorbalance=rs=0.060:gs=0.020:bs=-0.050"));
     }
 }

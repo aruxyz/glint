@@ -6,21 +6,25 @@ import {
   canEnableCrossfade,
   clampSaturation,
   clampVibrance,
+  COLOR_GRADE_PRESETS,
   createDefaultAudioMix,
+  DEFAULT_COLOR_GRADE,
   EDITOR_MIN_TRIM_SEC,
   getSegmentEffectiveDuration,
+  normalizeColorGrade,
 } from "../../lib/editor";
 import { formatTimecode } from "../../lib/format";
 import type {
   AudioTrack,
   AudioTrackMix,
+  ColorGradeConfig,
   EditorFraming,
   EditorSegment,
   EditorSpeed,
   EditorTransition,
 } from "../../lib/types";
 
-const SPEED_OPTIONS: ReadonlyArray<EditorSpeed> = [0.5, 1, 1.5, 2];
+const SPEED_OPTIONS: ReadonlyArray<EditorSpeed> = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
 const FRAMING_OPTIONS: ReadonlyArray<{
   value: EditorFraming;
@@ -40,6 +44,8 @@ interface EditorAdjustTabProps {
   localClipTimeSec: number;
   streamerBaseUrl: string;
   streamerToken: string;
+  colorGrade?: ColorGradeConfig;
+  onChangeColorGrade?: (grade: ColorGradeConfig) => void;
   onSeekLocalClip: (clipTimeSec: number) => void;
   onUpdateSegment: (
     segmentId: string,
@@ -71,6 +77,8 @@ export function EditorAdjustTab({
   localClipTimeSec,
   streamerBaseUrl,
   streamerToken,
+  colorGrade,
+  onChangeColorGrade,
   onSeekLocalClip,
   onUpdateSegment,
   onUpdateSegments,
@@ -267,8 +275,94 @@ export function EditorAdjustTab({
     return `${val}`;
   };
 
+  const normalizedGrade = normalizeColorGrade(colorGrade ?? DEFAULT_COLOR_GRADE);
+
   return (
     <div className="glint-scroll flex-1 space-y-4 overflow-y-auto p-3.5">
+      {onChangeColorGrade && (
+        <div className="space-y-2.5 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--surface-card)] p-2.5 shadow-[var(--border-card-specular)]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+              Color Grade
+            </span>
+            {normalizedGrade.presetId !== "none" && (
+              <button
+                type="button"
+                onClick={() => onChangeColorGrade({ ...DEFAULT_COLOR_GRADE })}
+                className="btn-icon inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-[var(--accent-text)] hover:bg-[var(--accent-tint-bg)]"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                Reset
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5">
+            {COLOR_GRADE_PRESETS.map((preset) => {
+              const active = normalizedGrade.presetId === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() =>
+                    onChangeColorGrade({
+                      presetId: preset.id,
+                      intensity:
+                        preset.id === "none" ? 1 : normalizedGrade.intensity || 1,
+                    })
+                  }
+                  className={`flex flex-col items-start gap-1 rounded-[7px] border p-1.5 text-left transition-colors ${
+                    active
+                      ? "border-[var(--accent-primary)] bg-[var(--accent-tint-bg)]"
+                      : "border-[var(--border-hairline)] bg-white/70 hover:bg-white"
+                  }`}
+                >
+                  <span
+                    className="h-2.5 w-full rounded-[4px]"
+                    style={{ background: preset.swatch }}
+                  />
+                  <span
+                    className={`truncate text-[10px] font-semibold ${
+                      active ? "text-[var(--accent-text)]" : "text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {preset.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {normalizedGrade.presetId !== "none" && (
+            <div>
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-medium text-[var(--text-secondary)]">
+                  Intensity
+                </span>
+                <span className="font-mono-tabular font-semibold text-[var(--text-primary)]">
+                  {Math.round(normalizedGrade.intensity * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                aria-label="Color grade intensity"
+                value={Math.round(normalizedGrade.intensity * 100)}
+                onChange={(e) =>
+                  onChangeColorGrade({
+                    ...normalizedGrade,
+                    intensity: Number(e.target.value) / 100,
+                  })
+                }
+                className="mt-1 w-full accent-[var(--accent-primary)]"
+              />
+            </div>
+          )}
+        </div>
+      )}
+
       {isBatch && (
         <div
           data-testid="editor-batch-banner"
@@ -600,7 +694,7 @@ export function EditorAdjustTab({
                       }
                       aria-label={`Mute ${trackTitle}`}
                       aria-pressed={mix.muted}
-                      className={`btn-icon flex h-6 w-6 items-center justify-center rounded ${
+                      className={`btn-icon flex h-7 w-7 items-center justify-center rounded [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] ${
                         mix.muted
                           ? "bg-[var(--status-error-bg)] text-[var(--status-error-fg)]"
                           : "bg-slate-900/[0.06] text-[var(--text-secondary)] hover:bg-slate-900/[0.12]"
@@ -653,7 +747,7 @@ export function EditorAdjustTab({
                   }
                   aria-label="Mute segment audio"
                   aria-pressed={!masterMutedMixed && selectedSegment.masterMuted}
-                  className={`btn-icon flex h-6 w-6 items-center justify-center rounded ${
+                  className={`btn-icon flex h-7 w-7 items-center justify-center rounded [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] ${
                     !masterMutedMixed && selectedSegment.masterMuted
                       ? "bg-[var(--status-error-bg)] text-[var(--status-error-fg)]"
                       : "bg-slate-900/[0.06] text-[var(--text-secondary)] hover:bg-slate-900/[0.12]"

@@ -9,6 +9,7 @@ use crate::db::Db;
 use crate::discovery::{count_pending_files, run_scan_task, ClipWatcher};
 use crate::error::{AppError, AppResult};
 use crate::exporter::ExportManager;
+use crate::media::kill_scanner::{run_kill_scan, KillScanManager};
 use crate::media::FfmpegCapabilities;
 use crate::models::{
     AppSettings, AspectMode, BatchExportStartResult, BootstrapState, ClipDetail, ClipIdEvent,
@@ -16,9 +17,9 @@ use crate::models::{
     DeleteClipsResult, DetectNvidiaResult, DetectedRecorder, EditorProjectSummary, ExportPreset,
     GameSummary, HardlinkExportResult, ListClipsQuery, ListClipsResult, LoadEditorProjectResult,
     MergeClipsRequest, ModifyCollectionClipsResult, OkResult, ProbedAudioFile, QueuedCountResult,
-    SaveEditorProjectRequest, SaveTrimmedClipRequest, SetThumbnailResult, SmartRules,
-    SnapshotResult, SourceType, StartEditorExportRequest, StartExportRequest, StartExportResult,
-    StorageCleanupPreview, StorageCleanupResult, TagItem, WatchFolder,
+    SaveEditorProjectRequest, SaveTrimmedClipRequest, ScanClipKillsResult, SetThumbnailResult,
+    SmartRules, SnapshotResult, SourceType, StartEditorExportRequest, StartExportRequest,
+    StartExportResult, StorageCleanupPreview, StorageCleanupResult, TagItem, WatchFolder,
 };
 use crate::paths::{normalize_windows_path, AppPaths};
 use crate::win;
@@ -32,6 +33,7 @@ pub struct AppState {
     pub thumb_sem: Arc<Semaphore>,
     pub watcher: Arc<ClipWatcher>,
     pub exporter: ExportManager,
+    pub kill_scanner: KillScanManager,
     pub quitting: Arc<AtomicBool>,
 }
 
@@ -706,5 +708,38 @@ pub fn start_batch_export(
 #[tauri::command]
 pub fn cancel_batch_export(state: State<'_, AppState>, batch_id: String) -> AppResult<OkResult> {
     let ok = state.exporter.cancel_batch_job(&batch_id);
+    Ok(OkResult { ok })
+}
+
+#[tauri::command]
+pub async fn scan_clip_kills(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    clip_id: String,
+    file_path: String,
+    game: String,
+    start_sec: Option<f64>,
+    end_sec: Option<f64>,
+) -> AppResult<ScanClipKillsResult> {
+    if !state.capabilities.available {
+        return Err(AppError::Process(
+            "ffmpeg is not installed or unavailable on PATH".to_string(),
+        ));
+    }
+    let _ = clip_id;
+    run_kill_scan(
+        app,
+        state.kill_scanner.clone(),
+        file_path,
+        game,
+        start_sec,
+        end_sec,
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn cancel_kill_scan(state: State<'_, AppState>, job_id: String) -> AppResult<OkResult> {
+    let ok = state.kill_scanner.cancel(&job_id);
     Ok(OkResult { ok })
 }

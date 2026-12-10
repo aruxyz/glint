@@ -1,4 +1,15 @@
-import { ArrowDown, ArrowUp, Check, Copy, Film, Plus, Sliders, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Copy,
+  Film,
+  Plus,
+  Sliders,
+  Trash2,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
 import { getThumbStreamUrl } from "../../lib/api";
 import {
   getMaxCrossfadeSec,
@@ -8,7 +19,9 @@ import {
   MIN_TRANSITION_SEC,
 } from "../../lib/editor";
 import { formatTimecode } from "../../lib/format";
-import type { EditorSegment } from "../../lib/types";
+import type { EditorSegment, EditorSpeed } from "../../lib/types";
+
+const SEGMENT_SPEED_OPTIONS: ReadonlyArray<EditorSpeed> = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
 interface EditorSegmentsTabProps {
   segments: EditorSegment[];
@@ -244,6 +257,30 @@ export function EditorSegmentsTab({
                     )}
                   </div>
 
+                  {/* Per-segment speed chips */}
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="flex flex-wrap items-center gap-1 pt-0.5"
+                  >
+                    {SEGMENT_SPEED_OPTIONS.map((sp) => {
+                      const isSp = seg.speed === sp;
+                      return (
+                        <button
+                          key={sp}
+                          type="button"
+                          onClick={() => onUpdateSegment(seg.id, { speed: sp })}
+                          className={`rounded-[5px] border px-1.5 py-0.5 text-[10px] font-semibold ${
+                            isSp
+                              ? "border-[var(--accent-primary)] bg-[var(--accent-tint-bg)] text-[var(--accent-text)]"
+                              : "border-[var(--border-hairline)] bg-white/70 text-[var(--text-secondary)] hover:bg-white"
+                          }`}
+                        >
+                          {sp}x
+                        </button>
+                      );
+                    })}
+                  </div>
+
                   <div
                     onClick={(e) => e.stopPropagation()}
                     className={`flex shrink-0 items-center gap-0.5 transition-opacity duration-[120ms] ${
@@ -254,11 +291,30 @@ export function EditorSegmentsTab({
                   >
                     <button
                       type="button"
+                      onClick={() =>
+                        onUpdateSegment(seg.id, { masterMuted: !seg.masterMuted })
+                      }
+                      aria-label={seg.masterMuted ? "Unmute segment" : "Mute segment"}
+                      title={seg.masterMuted ? "Unmute segment" : "Mute segment"}
+                      className={`inline-flex h-7 w-7 items-center justify-center rounded-[5px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] ${
+                        seg.masterMuted
+                          ? "bg-rose-50 text-rose-600"
+                          : "text-[var(--text-secondary)] hover:bg-slate-900/5"
+                      }`}
+                    >
+                      {seg.masterMuted ? (
+                        <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => onMoveSegment(idx, -1)}
                       disabled={idx === 0}
                       aria-label={`Move ${title} up`}
                       title="Move up"
-                      className="btn-icon flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-slate-900/[0.06] hover:text-[var(--text-primary)] disabled:opacity-35"
+                      className="btn-icon flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-slate-900/[0.06] hover:text-[var(--text-primary)] disabled:opacity-35 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
                     >
                       <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -268,7 +324,7 @@ export function EditorSegmentsTab({
                       disabled={idx === segments.length - 1}
                       aria-label={`Move ${title} down`}
                       title="Move down"
-                      className="btn-icon flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-slate-900/[0.06] hover:text-[var(--text-primary)] disabled:opacity-35"
+                      className="btn-icon flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-slate-900/[0.06] hover:text-[var(--text-primary)] disabled:opacity-35 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
                     >
                       <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -277,7 +333,7 @@ export function EditorSegmentsTab({
                       onClick={() => onDuplicateSegment(idx)}
                       aria-label={`Duplicate ${title}`}
                       title="Duplicate"
-                      className="btn-icon flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-slate-900/[0.06] hover:text-[var(--text-primary)]"
+                      className="btn-icon flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-slate-900/[0.06] hover:text-[var(--text-primary)] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
                     >
                       <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -286,7 +342,7 @@ export function EditorSegmentsTab({
                       onClick={() => onRemoveSegment(seg.id)}
                       aria-label={`Remove ${title}`}
                       title="Remove segment"
-                      className="btn-icon flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--status-error-bg)] hover:text-[var(--status-error-fg)]"
+                      className="btn-icon flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--status-error-bg)] hover:text-[var(--status-error-fg)] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::models::{AspectMode, AudioTrackMix, CustomExportPreset, ExportPreset};
+use crate::models::{AspectMode, AudioTrackMix, ColorGradeConfig, CustomExportPreset, ExportPreset};
 
 pub(crate) const LOUDNORM_FILTER: &str = "loudnorm=I=-16:TP=-1.5:LRA=11";
 
@@ -893,6 +893,80 @@ fn append_simple_audio_args(
         "-b:a".to_string(),
         format!("{audio_kbps}k"),
     ]);
+}
+
+pub fn build_color_grade_filters(config: &ColorGradeConfig) -> Vec<String> {
+    let intensity = if config.intensity.is_finite() {
+        config.intensity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if intensity <= 0.001 {
+        return Vec::new();
+    }
+
+    match config.preset_id.trim().to_ascii_lowercase().as_str() {
+        "crisp_esports" => vec![
+            format!(
+                "eq=contrast={:.3}:saturation={:.3}:brightness={:.3}",
+                1.0 + 0.12 * intensity,
+                1.0 + 0.18 * intensity,
+                0.01 * intensity
+            ),
+            format!("unsharp=5:5:{:.3}:5:5:0.0", 0.60 * intensity),
+        ],
+        "warm_cinema" => vec![
+            format!(
+                "eq=contrast={:.3}:saturation={:.3}",
+                1.0 + 0.08 * intensity,
+                1.0 - 0.05 * intensity
+            ),
+            format!(
+                "colorbalance=rs={:.3}:gs={:.3}:bs={:.3}:rm={:.3}:bm={:.3}",
+                0.12 * intensity,
+                0.04 * intensity,
+                -0.10 * intensity,
+                0.06 * intensity,
+                -0.06 * intensity
+            ),
+        ],
+        "neon_pop" => vec![
+            format!(
+                "eq=contrast={:.3}:saturation={:.3}",
+                1.0 + 0.14 * intensity,
+                1.0 + 0.35 * intensity
+            ),
+            format!(
+                "colorbalance=bs={:.3}:rm={:.3}",
+                0.08 * intensity,
+                0.06 * intensity
+            ),
+        ],
+        "cool_matte" => vec![
+            format!(
+                "eq=contrast={:.3}:saturation={:.3}:brightness={:.3}",
+                1.0 - 0.06 * intensity,
+                1.0 - 0.18 * intensity,
+                0.03 * intensity
+            ),
+            format!(
+                "colorbalance=rs={:.3}:bs={:.3}:bh={:.3}",
+                -0.08 * intensity,
+                0.12 * intensity,
+                0.08 * intensity
+            ),
+        ],
+        "high_contrast" => vec![
+            format!(
+                "eq=contrast={:.3}:saturation={:.3}:gamma={:.3}",
+                1.0 + 0.24 * intensity,
+                1.0 + 0.05 * intensity,
+                1.0 - 0.06 * intensity
+            ),
+            format!("unsharp=5:5:{:.3}:5:5:0.0", 0.35 * intensity),
+        ],
+        _ => Vec::new(),
+    }
 }
 
 #[cfg(test)]

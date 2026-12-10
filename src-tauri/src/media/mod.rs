@@ -1,3 +1,5 @@
+pub mod kill_scanner;
+
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -105,6 +107,16 @@ pub fn std_command(program: &str) -> std::process::Command {
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+pub fn std_command_bg(program: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(resolve_media_binary(program));
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(BACKGROUND_PROCESS_FLAGS);
     }
     cmd
 }

@@ -1,6 +1,11 @@
-import { Download } from "lucide-react";
-import { isTauriRuntime } from "../../lib/api";
-import { estimateEditorExportBytes } from "../../lib/editor";
+import { useState } from "react";
+import { Crop, Download } from "lucide-react";
+import { getVideoStreamUrl, isTauriRuntime } from "../../lib/api";
+import {
+  DEFAULT_FACECAM_LAYOUT,
+  estimateEditorExportBytes,
+  normalizeFacecamLayout,
+} from "../../lib/editor";
 import { getEncoderLabel } from "../../lib/encoder";
 import { formatBytes, formatDuration } from "../../lib/format";
 import type {
@@ -8,13 +13,17 @@ import type {
   EditorExportPreset,
   EditorSegment,
   EditorVerticalStyle,
+  FacecamLayoutConfig,
 } from "../../lib/types";
+import { FacecamCropModal } from "./FacecamCropModal";
 
 interface EditorExportTabProps {
   options: EditorExportOptions;
   segments: EditorSegment[];
   totalDurationSec: number;
   exporting: boolean;
+  streamerBaseUrl?: string;
+  streamerToken?: string;
   encoderInfo: {
     hasNvenc: boolean;
     hasAmf?: boolean;
@@ -24,6 +33,8 @@ interface EditorExportTabProps {
   onChangeOptions: (patch: Partial<EditorExportOptions>) => void;
   onExport: () => void;
 }
+
+const CIRCLE_BORDER_SWATCHES = ["#FFFFFF", "#1D4ED8", "#0F172A", "#15803D"] as const;
 
 const PRESET_CARDS: ReadonlyArray<{
   value: EditorExportPreset;
@@ -52,12 +63,28 @@ export function EditorExportTab({
   segments,
   totalDurationSec,
   exporting,
+  streamerBaseUrl = "",
+  streamerToken = "",
   encoderInfo,
   onChangeOptions,
   onExport,
 }: EditorExportTabProps) {
+  const [cropModalOpen, setCropModalOpen] = useState(false);
   const segmentCount = segments.length;
   const inTauri = isTauriRuntime();
+  const facecam = normalizeFacecamLayout(options.facecamLayout ?? DEFAULT_FACECAM_LAYOUT);
+  const updateFacecam = (patch: Partial<FacecamLayoutConfig>) => {
+    onChangeOptions({
+      facecamLayout: {
+        ...facecam,
+        ...patch,
+      },
+    });
+  };
+  const previewSrc =
+    segments[0] && streamerBaseUrl
+      ? getVideoStreamUrl(streamerBaseUrl, streamerToken, segments[0].clipId)
+      : "";
   const encoderPreset = options.vertical916
     ? options.verticalStyle === "crop"
       ? "vertical_crop_9_16"
@@ -144,40 +171,184 @@ export function EditorExportTab({
             </div>
 
             {options.vertical916 && (
-              <div
-                role="radiogroup"
-                aria-label="9:16 framing style"
-                className="mt-2.5 grid grid-cols-2 gap-1.5 border-t border-[var(--border-hairline)] pt-2.5"
-              >
-                {(
-                  [
-                    { value: "blur", label: "Blurred Backdrop" },
-                    { value: "crop", label: "Center Crop" },
-                  ] satisfies ReadonlyArray<{
-                    value: EditorVerticalStyle;
-                    label: string;
-                  }>
-                ).map((styleOpt) => {
-                  const active = options.verticalStyle === styleOpt.value;
-                  return (
-                    <button
-                      key={styleOpt.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      onClick={() =>
-                        onChangeOptions({ verticalStyle: styleOpt.value })
-                      }
-                      className={`btn-toggle-pill h-7 rounded-[7px] border px-2 text-[11px] ${
-                        active
-                          ? "border-[var(--accent-primary)] bg-[var(--accent-tint-bg)] font-semibold text-[var(--accent-text)]"
-                          : "border-[var(--border-control)] bg-[var(--surface-control)] font-medium text-[var(--text-primary)]"
-                      }`}
-                    >
-                      {styleOpt.label}
-                    </button>
-                  );
-                })}
+              <div className="mt-2.5 space-y-2.5 border-t border-[var(--border-hairline)] pt-2.5">
+                <div
+                  role="radiogroup"
+                  aria-label="9:16 framing style"
+                  className="grid grid-cols-4 gap-1"
+                >
+                  {(
+                    [
+                      { value: "crop", label: "Crop" },
+                      { value: "blur", label: "Blur" },
+                      { value: "facecam_split", label: "Split" },
+                      { value: "facecam_circle", label: "Circle" },
+                    ] satisfies ReadonlyArray<{
+                      value: EditorVerticalStyle;
+                      label: string;
+                    }>
+                  ).map((styleOpt) => {
+                    const active = options.verticalStyle === styleOpt.value;
+                    return (
+                      <button
+                        key={styleOpt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => {
+                          const nextMode =
+                            styleOpt.value === "facecam_split"
+                              ? "split"
+                              : styleOpt.value === "facecam_circle"
+                                ? "circle"
+                                : "none";
+                          onChangeOptions({
+                            verticalStyle: styleOpt.value,
+                            facecamLayout: { ...facecam, mode: nextMode },
+                          });
+                        }}
+                        className={`btn-toggle-pill h-7 rounded-[7px] border px-1.5 text-[11px] ${
+                          active
+                            ? "border-[var(--accent-primary)] bg-[var(--accent-tint-bg)] font-semibold text-[var(--accent-text)]"
+                            : "border-[var(--border-control)] bg-[var(--surface-control)] font-medium text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {styleOpt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {(options.verticalStyle === "facecam_split" ||
+                  options.verticalStyle === "facecam_circle") && (
+                  <div className="space-y-2.5 rounded-[8px] border border-[var(--border-hairline)] bg-white/60 p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-[11px] font-semibold text-[var(--text-primary)]">
+                          Facecam Region
+                        </p>
+                        <p className="font-mono-tabular text-[10px] text-[var(--text-secondary)]">
+                          {Math.round(facecam.sourceCrop.w * 100)}% x{" "}
+                          {Math.round(facecam.sourceCrop.h * 100)}%
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCropModalOpen(true)}
+                        className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-[var(--border-control)] bg-[var(--surface-control)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-control-hover)]"
+                      >
+                        <Crop className="h-3 w-3" aria-hidden="true" />
+                        Adjust Facecam Crop
+                      </button>
+                    </div>
+
+                    {options.verticalStyle === "facecam_split" ? (
+                      <div>
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-[var(--text-secondary)]">
+                            Top Split
+                          </span>
+                          <span className="font-mono-tabular font-semibold text-[var(--text-primary)]">
+                            {Math.round(facecam.splitTopRatio * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={20}
+                          max={50}
+                          step={1}
+                          aria-label="Top Split"
+                          value={Math.round(facecam.splitTopRatio * 100)}
+                          onChange={(e) =>
+                            updateFacecam({
+                              mode: "split",
+                              splitTopRatio: Number(e.target.value) / 100,
+                            })
+                          }
+                          className="mt-1 w-full accent-[var(--accent-primary)]"
+                        />
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div>
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-medium text-[var(--text-secondary)]">
+                              Size
+                            </span>
+                            <span className="font-mono-tabular font-semibold text-[var(--text-primary)]">
+                              {Math.round(facecam.circleDiameterRatio * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={15}
+                            max={45}
+                            step={1}
+                            aria-label="Circle size"
+                            value={Math.round(facecam.circleDiameterRatio * 100)}
+                            onChange={(e) =>
+                              updateFacecam({
+                                mode: "circle",
+                                circleDiameterRatio: Number(e.target.value) / 100,
+                              })
+                            }
+                            className="mt-1 w-full accent-[var(--accent-primary)]"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-medium text-[var(--text-secondary)]">
+                              Border
+                            </span>
+                            <span className="font-mono-tabular font-semibold text-[var(--text-primary)]">
+                              {facecam.borderWidthPx}px
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={12}
+                            step={1}
+                            aria-label="Circle border width"
+                            value={facecam.borderWidthPx}
+                            onChange={(e) =>
+                              updateFacecam({
+                                mode: "circle",
+                                borderWidthPx: Number(e.target.value),
+                              })
+                            }
+                            className="mt-1 w-full accent-[var(--accent-primary)]"
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                            Border Color
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {CIRCLE_BORDER_SWATCHES.map((hex) => (
+                              <button
+                                key={hex}
+                                type="button"
+                                aria-label={`Border color ${hex}`}
+                                onClick={() =>
+                                  updateFacecam({ mode: "circle", borderColor: hex })
+                                }
+                                style={{ backgroundColor: hex }}
+                                className={`h-7 w-7 rounded-full border [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] ${
+                                  facecam.borderColor.toUpperCase() === hex
+                                    ? "border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/40"
+                                    : "border-slate-300"
+                                }`}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -277,6 +448,20 @@ export function EditorExportTab({
           {exporting ? "Exporting..." : "Export"}
         </button>
       </div>
+
+      <FacecamCropModal
+        open={cropModalOpen}
+        mode={options.verticalStyle === "facecam_circle" ? "circle" : "split"}
+        initialCrop={facecam.sourceCrop}
+        previewSrc={previewSrc}
+        onClose={() => setCropModalOpen(false)}
+        onApply={(sourceCrop) =>
+          updateFacecam({
+            mode: options.verticalStyle === "facecam_circle" ? "circle" : "split",
+            sourceCrop,
+          })
+        }
+      />
     </div>
   );
 }

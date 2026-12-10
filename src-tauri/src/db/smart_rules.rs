@@ -103,7 +103,9 @@ fn build_condition_clause(
             let p = push_param(next_idx, params, Value::Real(num));
             match cond.op {
                 SmartOp::Lte => Ok(format!("c.duration_sec <= {p}")),
+                SmartOp::Lt => Ok(format!("c.duration_sec < {p}")),
                 SmartOp::Gte => Ok(format!("c.duration_sec >= {p}")),
+                SmartOp::Gt => Ok(format!("c.duration_sec > {p}")),
                 SmartOp::Equals => Ok(format!("ABS(c.duration_sec - {p}) < 0.001")),
                 SmartOp::NotEquals => Ok(format!("ABS(c.duration_sec - {p}) >= 0.001")),
                 _ => Err(AppError::InvalidInput(
@@ -134,10 +136,10 @@ fn build_condition_clause(
                 .to_rfc3339_opts(SecondsFormat::Secs, true);
             let p = push_param(next_idx, params, Value::Text(cutoff));
             match cond.op {
-                SmartOp::Lte | SmartOp::Equals | SmartOp::Includes => {
+                SmartOp::Lte | SmartOp::Lt | SmartOp::Equals | SmartOp::Includes => {
                     Ok(format!("c.recorded_at >= {p}"))
                 }
-                SmartOp::Gte | SmartOp::NotEquals => Ok(format!("c.recorded_at < {p}")),
+                SmartOp::Gte | SmartOp::Gt | SmartOp::NotEquals => Ok(format!("c.recorded_at < {p}")),
                 _ => Err(AppError::InvalidInput(
                     "Unsupported operator for field 'recorded_within_days'".to_string(),
                 )),

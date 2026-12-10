@@ -50,8 +50,9 @@ use sanitize::{
 };
 pub use editor::{
     build_editor_export_args, compute_timeline_duration, execute_editor_export_pipeline,
-    prepare_editor_timeline, EditorFraming, EditorPresetMode, EditorTransitionMode,
-    EditorTransitionOutMode, EditorVerticalMode, PreparedEditorAudioLayer, PreparedEditorSegment,
+    execute_editor_export_pipeline_with_options, prepare_editor_timeline, EditorFraming,
+    EditorPresetMode, EditorTransitionMode, EditorTransitionOutMode, EditorVerticalMode,
+    PreparedEditorAudioLayer, PreparedEditorSegment,
 };
 
 #[derive(Clone)]
@@ -465,11 +466,14 @@ impl ExportManager {
 
         tauri::async_runtime::spawn(async move {
             let progress_cb = tauri_progress_callback(&app);
-            let result = execute_editor_export_pipeline(
+            let result = execute_editor_export_pipeline_with_options(
                 Some(progress_cb),
                 &job_id_spawn,
                 &timeline.segments,
                 &timeline.audio_layers,
+                &timeline.overlays,
+                timeline.facecam_layout.as_ref(),
+                timeline.color_grade.as_ref(),
                 &output_path,
                 timeline.total_duration,
                 timeline.preset_mode,
